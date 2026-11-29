@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+from secrets import randbits
 import sys
 from queue import Empty, SimpleQueue
 from tempfile import TemporaryDirectory
@@ -31,7 +32,7 @@ CONTROLS = (
     ('font_scale', '字号', 80, 120, 100, 100, '%', 1),
     ('letter_spacing', '额外字距', -6, 10, 0, 100, '%', 1),
     ('line_scale', '行距', 82, 125, 100, 100, '%', 1),
-    ('drift_probability', '单字起伏', 0, 100, 20, 100, '%', 1),
+    ('drift_probability', '起伏概率', 0, 100, 20, 100, '%', 1),
     ('drift_pixels', '起伏幅度', 0, 6, 3, 1, ' 像素', .5),
     ('ink_width', '墨水粗细', -1, 3, 0, 1, '像素', .25),
     ('photo_blur', '照片模糊', 0, 4, 0, 1, '像素', .1),
@@ -137,7 +138,7 @@ def suggested_export_name(text, source_name=UNTITLED):
     return '手写作业'
 
 
-def render_document(text, destination, materials, settings, *, preview, export_name='手写作业'):
+def render_document(text, destination, materials, settings, *, preview, export_name='手写作业', seed=0):
     import matplotlib
     matplotlib.use('Agg')
     from render_notebook_flow import FlowSettings, render_pages
@@ -151,7 +152,7 @@ def render_document(text, destination, materials, settings, *, preview, export_n
         source.write_text(text, encoding='utf-8')
         pages = render_pages(source, staging/'作业.png', materials.font, materials.records,
                              None, settings=params, geometry=geometry, spacing=spacing,
-                             first_page_only=preview)
+                             first_page_only=preview, seed=seed)
         if preview:
             return [publish_image(pages[0].file, destination, '首页预览.png')]
         return publish_named_pages((page.file for page in pages), destination, export_name)
@@ -191,6 +192,7 @@ class NotebookWindow:
         self.large_preview = None
         self.view_mode = 'single'
         self.completed_view = None
+        self.writing_seed = randbits(64)
         self.busy = False
         self.redraw_task = None
         self.controls = {}
@@ -260,6 +262,8 @@ class NotebookWindow:
         self.export_button.pack(side='right')
         self.preview_button = ttk.Button(header, text='预览第一页', command=lambda: self.start(True))
         self.preview_button.pack(side='right', padx=(7, 8))
+        self.reroll_button = ttk.Button(header, text='换个笔迹', command=self.reroll_writing)
+        self.reroll_button.pack(side='right', padx=(7, 0))
         self.inspector_button = ttk.Button(header, text='收起设置', command=self.toggle_inspector)
         self.inspector_button.pack(side='right')
         ttk.Separator(self.root).pack(fill='x')
@@ -510,7 +514,7 @@ class NotebookWindow:
         if not hasattr(self, 'preview_indicator') or self.completed_view is None:
             return
         text = self.text.get('1.0', 'end-1c')
-        current = (text, self.materials), self.current_values()
+        current = (text, self.materials), (self.current_values(), self.writing_seed)
         self.preview_indicator.configure(text='' if current == self.completed_view else '待更新')
 
     def text_changed(self, _event=None):
@@ -643,6 +647,7 @@ class NotebookWindow:
             messagebox.showerror(TITLE, str(exc), parent=self.root)
 
     def set_text(self, text, name=UNTITLED):
+        self.writing_seed = randbits(64)
         self.text.delete('1.0', 'end')
         self.text.insert('1.0', text)
         self.text.edit_reset()
@@ -658,6 +663,12 @@ class NotebookWindow:
     def current_values(self):
         return {key: round(self.controls[key].get()/step)*step/scale
                 for key, _, _, _, _, scale, _, step in CONTROLS}
+
+    def reroll_writing(self):
+        if not self.busy:
+            self.writing_seed = randbits(64)
+            self.preview_status()
+            self.start(True)
 
     def start(self, preview):
         if self.busy:
@@ -691,9 +702,11 @@ class NotebookWindow:
             commit()
         settings = self.current_values()
         materials = self.materials
+        seed = self.writing_seed
         self.busy = True
         self.preview_button.state(['disabled'])
         self.export_button.state(['disabled'])
+        self.reroll_button.state(['disabled'])
         self.status.configure(text='正在生成首页预览…' if preview else '正在排版并导出全部页面…')
         self.progress.pack(side='left', padx=6)
         self.progress.start(12)
@@ -701,34 +714,35 @@ class NotebookWindow:
         def work():
             try:
                 pages = render_document(text, destination, materials, settings, preview=preview,
-                                        export_name=export_name)
+                                        export_name=export_name, seed=seed)
                 self.events.put((pages, None))
             except Exception as exc:
                 self.events.put((None, str(exc)))
 
         Thread(target=work, daemon=True).start()
-        self.root.after(100, self.finished, preview, (text, materials), settings)
+        self.root.after(100, self.finished, preview, (text, materials), (settings, seed))
 
-    def finished(self, preview, identity, settings):
+    def finished(self, preview, identity, style):
         try:
             pages, error = self.events.get_nowait()
         except Empty:
-            self.root.after(100, self.finished, preview, identity, settings)
+            self.root.after(100, self.finished, preview, identity, style)
             return
         self.busy = False
         self.progress.stop()
         self.progress.pack_forget()
         self.preview_button.state(['!disabled'])
         self.export_button.state(['!disabled'])
+        self.reroll_button.state(['!disabled'])
         if error:
             self.status.configure(text='生成失败。')
             messagebox.showerror(TITLE, error, parent=self.root)
             return
         self.comparison = None
         if preview:
-            if self.keep_preview and self.keep_preview[:2] != (identity, settings) and self.keep_preview[0] == identity:
+            if self.keep_preview and self.keep_preview[0] == identity and self.keep_preview[1] != style:
                 self.comparison = self.keep_preview[2]
-            self.keep_preview = identity, settings, pages[0]
+            self.keep_preview = identity, style, pages[0]
             self.status.configure(text='首页预览已更新')
         else:
             self.exported_directory = pages[0].parent
@@ -737,7 +751,7 @@ class NotebookWindow:
             self.status.configure(text=f'已导出 {len(pages)} 页 · {batch}')
         self.pages, self.page_index = pages, 0
         self.view_mode = 'compare' if self.comparison else 'single'
-        self.completed_view = identity, settings
+        self.completed_view = identity, style
         self.preview_status()
         self.refresh_view()
         self.save_preferences()
@@ -854,6 +868,7 @@ def main():
     parser.add_argument('--name', help='导出的 PNG 名称，多页使用同一名称加页码')
     parser.add_argument('--ink-width', type=float, default=0, help='笔画粗细增减，单位为像素')
     parser.add_argument('--photo-blur', type=float, default=0, help='整张照片模糊程度，单位为像素')
+    parser.add_argument('--seed', type=int, help='用相同的随机种子复现字距和单字起伏')
     parser.add_argument('--portable', action='store_true', help='使用打包的字体和默认横格')
     args = parser.parse_args()
     if args.render:
@@ -865,7 +880,7 @@ def main():
             export_name = args.name or suggested_export_name(text, args.render.name)
             effects = {'ink_width': args.ink_width, 'photo_blur': args.photo_blur}
             render_document(text, args.output, default_materials(portable=args.portable), effects,
-                            preview=False, export_name=export_name)
+                            preview=False, export_name=export_name, seed=randbits(64) if args.seed is None else args.seed)
         except Exception as exc:
             (args.output/'排版错误.txt').write_text(str(exc), encoding='utf-8')
             return 1

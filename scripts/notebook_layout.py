@@ -88,9 +88,6 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
     advance = 0.0
     previous_han = None
     previous_ink_edge = None
-    drift = 0.0
-    target_drift = 0.0
-    rhythm = 0.0
     word_starts = han_word_starts(original) if reference_motion else ()
     low, typical, high = spacing['typical_ratios'] if spacing else (.03, .145, .27)
     pair_ratios = spacing['pair_ratios'] if spacing else {}
@@ -105,40 +102,27 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
             advance += gap
             previous_han = None
             previous_ink_edge = None
-            rhythm *= .38
             continue
         chinese = is_han(source)
         new_word = index in word_starts
         glyph_size = size
-        if chinese:
-            if reference_motion:
-                if new_word or previous_han is None:
-                    rhythm = .56*rhythm+bounded_normal(rng, .36, .73)
-                    target_drift = .40*target_drift+bounded_normal(rng, size*.033, size*.066)
-                glyph_size = round(size*(1+.015*rhythm))
-            else:
-                glyph_size = round(size*rng.uniform(.962, 1.038))
-        else:
-            rhythm *= .48
+        if chinese and not reference_motion:
+            glyph_size = round(size*rng.uniform(.962, 1.038))
         if source in missing_symbols:
             mark, bearing, top, glyph_advance = symbol_tile(source, glyph_size, font)
         else:
             mark, bearing, top = text_tile(glyph, glyph_size, font)
             glyph_advance = face.getlength(glyph)
         left = round(advance)+bearing
-        if chinese:
-            if reference_motion:
-                drift = .58*drift+.42*target_drift
-                top += round(drift)
-            else:
-                tilt = 1.1 if steady else 2.3
-                direction = rng.uniform(-tilt, tilt)
-                turned = mark.rotate(direction, resample=Image.Resampling.BICUBIC, expand=True)
-                left -= (turned.width-mark.width)//2
-                top -= (turned.height-mark.height)//2
-                height_change = .65 if steady else 1.10
-                top += round(rng.uniform(-height_change, height_change)*SCALE)
-                mark = turned
+        if chinese and not reference_motion:
+            tilt = 1.1 if steady else 2.3
+            direction = rng.uniform(-tilt, tilt)
+            turned = mark.rotate(direction, resample=Image.Resampling.BICUBIC, expand=True)
+            left -= (turned.width-mark.width)//2
+            top -= (turned.height-mark.height)//2
+            height_change = .65 if steady else 1.10
+            top += round(rng.uniform(-height_change, height_change)*SCALE)
+            mark = turned
         if vertical_offset is not None:
             top += vertical_offset(source, glyph_size)
         bounds = mark.getbbox()
@@ -159,14 +143,17 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
             if chinese:
                 current_height = bounds[3]-bounds[1]
                 ratio = pair_ratios.get(previous+source)
-                if ratio is None:
-                    ratio = (min(high, max(low, typical+.047*rhythm+bounded_normal(rng, .018, .04)))
-                             if reference_motion else rng.triangular(low, high, typical))
-                gap = ratio*(previous_height+current_height)/2
                 if reference_motion:
-                    gap += size*(.037 if new_word else -.030)
-                    if previous+source in pair_ratios:
-                        gap = (gap+ratio*(previous_height+current_height)/2)/2
+                    wiggle = (rng.uniform(-.055, .065) if rng.random() < .32
+                              else bounded_normal(rng, .009, .018))
+                    word_space = .039 if new_word else -.026
+                    if ratio is not None:
+                        word_space *= .5
+                    base_ratio = typical if ratio is None else ratio
+                    gap = base_ratio*(previous_height+current_height)/2+size*(word_space+wiggle)
+                else:
+                    base_ratio = rng.triangular(low, high, typical) if ratio is None else ratio
+                    gap = base_ratio*(previous_height+current_height)/2
                 gap = max(.75*SCALE, gap+tracking) if tracking else max(1.4*SCALE, gap)
                 adjusted = round(previous_right+gap-bounds[0])
                 advance += adjusted-left

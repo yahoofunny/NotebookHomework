@@ -83,6 +83,7 @@ class Draft:
     text: str
     number: int
     paragraph: bool
+    start: int = 0
 
 
 @dataclass
@@ -121,20 +122,20 @@ def glyph_vertical_offsets(seed, probability=.2, pixels=3.):
         active = rng.random() < probability
         direction = -1 if rng.random() < .5 else 1
         strength = rng.uniform(.020, .042)
-        return direction*round(size*strength*pixels/3) if active else 0
+        return direction*max(1, round(size*strength*pixels/3)) if active and pixels > 0 else 0
 
     return shift
 
 
 def compose_line(source, number, font, spacing, parser, choose, supported, *, paragraph,
-                 vertical_offset=None, settings=FlowSettings()):
+                 vertical_offset=None, settings=FlowSettings(), seed=None):
     heading = source.startswith('# ')
     if heading:
         source = source[2:]
     display = FORMULA.fullmatch(source)
     kind = 'heading' if heading else 'display' if display else 'body'
     continues = bool(display and EQUATION_BREAK.match(display[1].lstrip()))
-    rng = random.Random(f'flow/{number}/{source}')
+    rng = random.Random(seed if seed is not None else f'flow/{number}/{source}')
     base_size = {'heading': 63, 'body': 59, 'display': 68}[kind]
     size = round((base_size + rng.randrange(-2, 3))*settings.font_scale*SUPERSAMPLE)
     equal = None
@@ -281,7 +282,7 @@ def wrap_draft(draft, width, chooser, compose):
             return None
         prefix = '# ' if heading and first == 0 else ''
         text = f'${raw}$' if display else prefix+raw
-        row = Draft(text, draft.number, draft.paragraph and first == 0)
+        row = Draft(text, draft.number, draft.paragraph and first == 0, first)
         trial = chooser.clone()
         ink = compose(row, trial)
         if ink.ink.width+max(0, round(ink.indent)) <= width:
@@ -476,7 +477,7 @@ def finish_page(paper, mask, settings):
 
 
 def render_pages(source, output, font, records_path, example, *, settings=FlowSettings(),
-                 glyph_drift=True, first_page_only=False, geometry=None, spacing=None):
+                 glyph_drift=True, first_page_only=False, geometry=None, spacing=None, seed=0):
     """Render pages to the requested PNG and numbered sibling PNGs."""
     records = json.loads(records_path.read_text(encoding='utf-8')) if records_path else {}
     if spacing is None and example is not None:
@@ -498,16 +499,17 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
     guides = np.array([rule[margin] for rule in rules])
     output.parent.mkdir(parents=True, exist_ok=True)
     chooser = GlyphAlternates(records)
-    ink_chooser = GlyphAlternates(records)
     enabled = glyph_drift and settings.drift_probability > 0 and settings.drift_pixels > 0
-    shifts = glyph_vertical_offsets('pen drift/'+source_text, settings.drift_probability,
-                                    settings.drift_pixels) if enabled else None
     pages = []
     capacity = int((guides[-1]-guides[2]+120)/52)+3
 
-    def compose(draft, alternates, vertical_offset=None):
+    def compose(draft, alternates):
+        row_seed = f'{seed}/{draft.number}/{draft.start}'
+        offsets = (glyph_vertical_offsets(f'height/{row_seed}', settings.drift_probability, settings.drift_pixels)
+                   if enabled else None)
         return compose_line(draft.text, draft.number, font, spacing, parser, alternates, supported,
-                            paragraph=draft.paragraph, vertical_offset=vertical_offset, settings=settings)
+                            paragraph=draft.paragraph, vertical_offset=offsets, settings=settings,
+                            seed=f'spacing/{row_seed}')
 
     for section in sections:
         written = (item for draft in section for item in wrap_draft(draft, right-margin, chooser, compose))
@@ -528,10 +530,7 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
                 if count < len(baselines):
                     baselines = choose_baselines(sheet, guides, plans[:count])
             positions = []
-            for (draft, planned), (_, x, _, _, tilt), baseline in zip(window[:count], plans[:count], baselines, strict=True):
-                line = compose(draft, ink_chooser, vertical_offset=shifts) if shifts else planned
-                if line.ink.width != planned.ink.width:
-                    raise ValueError(f'原稿第 {draft.number} 行的笔迹改变了横向宽度。')
+            for (draft, line), (_, x, _, _, tilt), baseline in zip(window[:count], plans[:count], baselines, strict=True):
                 top = position_on_paper(sheet, guides, line.ink.width, x, baseline, line.top, tilt)
                 sheet.put(line.ink, x, top)
                 positions.append((draft.number, line.kind, round(baseline, 1), x, line.ink.height))
@@ -565,6 +564,7 @@ def main():
     arguments.add_argument('--records', type=Path)
     arguments.add_argument('--example', type=Path, default=Path.home()/'Desktop/example')
     arguments.add_argument('--preview', action='store_true', help='只生成第一页')
+    arguments.add_argument('--seed', type=int, default=0, help='用相同的随机种子复现字距和单字起伏')
     for field in fields(FlowSettings):
         arguments.add_argument('--'+field.name.replace('_', '-'), type=float, default=field.default)
     args = arguments.parse_args()
@@ -573,7 +573,7 @@ def main():
     records = args.records or (nearby_records if nearby_records.is_file() else OUTPUT/'备选笔形.json')
     settings = FlowSettings.from_values(vars(args))
     pages = render_pages(args.source, args.output, font, records, args.example, settings=settings,
-                         first_page_only=args.preview)
+                         first_page_only=args.preview, seed=args.seed)
     for number, page in enumerate(pages, 1):
         print(f'第 {number}/{len(pages)} 页，{len(page.positions)} 个书写段。{page.file}')
 
