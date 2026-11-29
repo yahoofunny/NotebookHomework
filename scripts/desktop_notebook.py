@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageDraw, ImageTk
+from result_store import INVALID_CHARACTERS, folder_name, png_export_stem, publish_image, publish_named_pages
 
 
 TITLE = '作业本排版'
@@ -40,6 +41,7 @@ RULE = '#d4d9ce'
 ACCENT = '#2e6047'
 CHOSEN = '#dceade'
 PICK_OUTPUT = '每次选择文件夹'
+UNTITLED = '未命名原稿'
 
 
 @dataclass(frozen=True)
@@ -115,11 +117,21 @@ def read_source(path):
         return path.read_text(encoding='gb18030')
 
 
-def render_document(text, destination, materials, settings, *, preview):
+def suggested_export_name(text, source_name=UNTITLED):
+    if source_name != UNTITLED:
+        return folder_name('', filename=source_name)
+    first = next((line.strip() for line in text.splitlines() if line.strip()), '')
+    if first.startswith('# '):
+        title = first[2:].strip()
+        if title:
+            return folder_name('', filename=INVALID_CHARACTERS.sub(' ', title)+'.txt')
+    return '手写作业'
+
+
+def render_document(text, destination, materials, settings, *, preview, export_name='手写作业'):
     import matplotlib
     matplotlib.use('Agg')
     from render_notebook_flow import FlowSettings, render_pages
-    from result_store import publish_image
 
     params = FlowSettings.from_values(settings)
     geometry = notebook_paper(materials.paper)
@@ -131,8 +143,9 @@ def render_document(text, destination, materials, settings, *, preview):
         pages = render_pages(source, staging/'作业.png', materials.font, materials.records,
                              None, settings=params, geometry=geometry, spacing=spacing,
                              first_page_only=preview)
-        return [publish_image(page.file, destination, f'{"首页预览" if preview else "手写作业"}_{index:02d}.png')
-                for index, page in enumerate(pages, 1)]
+        if preview:
+            return [publish_image(pages[0].file, destination, '首页预览.png')]
+        return publish_named_pages((page.file for page in pages), destination, export_name)
 
 
 def read_preferences():
@@ -183,7 +196,9 @@ class NotebookWindow:
         if self.output_project not in self.projects:
             self.output_project = None
         self.source_files = []
-        self.source_name = tk.StringVar(value='未命名原稿')
+        self.source_name = tk.StringVar(value=UNTITLED)
+        self.export_suggestion = '手写作业'
+        self.export_name = tk.StringVar(value=self.export_suggestion)
         self.document_size = tk.StringVar(value='0 字')
         for key in ('font', 'paper'):
             saved = stored_path(self.preferences.get(key))
@@ -266,6 +281,9 @@ class NotebookWindow:
         self.output_choice.pack(side='right', padx=(6, 8))
         self.output_choice.bind('<<ComboboxSelected>>', self.select_output_project)
         ttk.Label(dock, text='保存到', style='Muted.TLabel').pack(side='right')
+        self.export_name_entry = ttk.Entry(dock, textvariable=self.export_name, width=19)
+        self.export_name_entry.pack(side='right', padx=(6, 12))
+        ttk.Label(dock, text='导出名称', style='Muted.TLabel').pack(side='right')
         self.refresh_projects()
         self.root.bind('<Control-o>', lambda _event: self.keyboard(self.open_text))
         self.root.bind('<Control-Return>', lambda _event: self.keyboard(lambda: self.start(True)))
@@ -460,6 +478,10 @@ class NotebookWindow:
             self.text.edit_modified(False)
             content = self.text.get('1.0', 'end-1c')
             self.document_size.set(f'{sum(not char.isspace() for char in content):,} 字')
+            suggestion = suggested_export_name(content, self.source_name.get())
+            if self.export_name.get().strip() in ('', self.export_suggestion):
+                self.export_name.set(suggestion)
+            self.export_suggestion = suggestion
             self.preview_status()
 
     def import_project(self):
@@ -580,11 +602,13 @@ class NotebookWindow:
         except (OSError, UnicodeError) as exc:
             messagebox.showerror(TITLE, str(exc), parent=self.root)
 
-    def set_text(self, text, name='未命名原稿'):
+    def set_text(self, text, name=UNTITLED):
         self.text.delete('1.0', 'end')
         self.text.insert('1.0', text)
         self.text.edit_reset()
         self.source_name.set(name)
+        self.export_suggestion = suggested_export_name(text, name)
+        self.export_name.set(self.export_suggestion)
         self.text_changed()
 
     def reset(self):
@@ -604,7 +628,14 @@ class NotebookWindow:
             self.text.focus_set()
             return
         destination = Path(self.preview_folder.name)
+        export_name = self.export_suggestion
         if not preview:
+            try:
+                export_name = png_export_stem(self.export_name.get().strip() or self.export_suggestion)
+            except ValueError as exc:
+                messagebox.showerror(TITLE, str(exc), parent=self.root)
+                self.export_name_entry.focus_set()
+                return
             if self.output_project is not None:
                 destination = self.output_project
             else:
@@ -629,7 +660,8 @@ class NotebookWindow:
 
         def work():
             try:
-                pages = render_document(text, destination, materials, settings, preview=preview)
+                pages = render_document(text, destination, materials, settings, preview=preview,
+                                        export_name=export_name)
                 self.events.put((pages, None))
             except Exception as exc:
                 self.events.put((None, str(exc)))
@@ -661,7 +693,8 @@ class NotebookWindow:
         else:
             self.exported_directory = pages[0].parent
             self.open_output_button.configure(state='normal')
-            self.status.configure(text=f'已导出 {len(pages)} 页 · {self.exported_directory.name}')
+            batch = pages[0].name if len(pages) == 1 else pages[0].stem.rsplit('_', 1)[0]
+            self.status.configure(text=f'已导出 {len(pages)} 页 · {batch}')
         self.pages, self.page_index = pages, 0
         self.view_mode = 'compare' if self.comparison else 'single'
         self.completed_view = identity, settings
@@ -771,6 +804,7 @@ def main():
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument('--render', type=Path, help='直接排版一个 TXT 文件')
     parser.add_argument('--output', type=Path, help='PNG 导出文件夹')
+    parser.add_argument('--name', help='导出的 PNG 名称，多页使用同一名称加页码')
     parser.add_argument('--portable', action='store_true', help='使用打包的字体和默认横格')
     args = parser.parse_args()
     if args.render:
@@ -778,7 +812,10 @@ def main():
             parser.error('--render 需要指定 --output')
         args.output.mkdir(parents=True, exist_ok=True)
         try:
-            render_document(read_source(args.render), args.output, default_materials(portable=args.portable), {}, preview=False)
+            text = read_source(args.render)
+            export_name = args.name or suggested_export_name(text, args.render.name)
+            render_document(text, args.output, default_materials(portable=args.portable), {},
+                            preview=False, export_name=export_name)
         except Exception as exc:
             (args.output/'排版错误.txt').write_text(str(exc), encoding='utf-8')
             return 1

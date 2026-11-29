@@ -1,4 +1,6 @@
 """Allocate user-facing result folders separately from internal job records."""
+from contextlib import ExitStack
+from itertools import count
 import json
 from pathlib import Path, PureWindowsPath
 import re
@@ -114,3 +116,59 @@ def publish_image(source, destination, name=None):
             target.unlink()
             raise
         return target
+
+
+def png_export_stem(value):
+    """Validate a user-provided filename stem, accepting an optional PNG extension."""
+    name = value.strip()
+    if name.lower().endswith('.png'):
+        name = name[:-4].rstrip()
+    if (not name or len(name) > MAX_NAME_LENGTH or INVALID_CHARACTERS.search(name)
+            or name.endswith('.') or DEVICE.fullmatch(name.split('.')[0].rstrip())):
+        raise ValueError('导出名称需要 1–80 个字符，且不能含路径符号、结尾点号或 Windows 保留名称。')
+    return name
+
+
+def publish_named_pages(sources, destination, name):
+    """Save a whole export under one unique stem and leave existing files intact."""
+    sources = tuple(sources)
+    if not sources:
+        return []
+    stem = png_export_stem(name)
+    for serial in count(1):
+        suffix = '' if serial == 1 else f'_第{serial}次'
+        batch = stem[:MAX_NAME_LENGTH-len(suffix)].rstrip('. ')+suffix
+        namespace = re.compile(rf'{re.escape(batch)}(?:_\d{{2,}})?\.png', re.IGNORECASE)
+        lock = destination/f'.{batch}.notebook-export'
+        try:
+            handle = lock.open('xb')
+        except FileExistsError:
+            continue
+        try:
+            with handle:
+                if any(namespace.fullmatch(path.name) for path in destination.iterdir()):
+                    continue
+                names = [f'{batch}.png'] if len(sources) == 1 else [
+                    f'{batch}_{index:02d}.png' for index in range(1, len(sources)+1)]
+                created = []
+                try:
+                    with ExitStack() as outputs:
+                        streams = []
+                        for filename in names:
+                            path = destination/filename
+                            streams.append(outputs.enter_context(path.open('xb')))
+                            created.append(path)
+                        for source, stream in zip(sources, streams, strict=True):
+                            with source.open('rb') as original:
+                                shutil.copyfileobj(original, stream)
+                except FileExistsError:
+                    for path in created:
+                        path.unlink()
+                    continue
+                except BaseException:
+                    for path in created:
+                        path.unlink()
+                    raise
+                return created
+        finally:
+            lock.unlink()
