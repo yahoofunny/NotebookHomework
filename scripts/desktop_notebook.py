@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageDraw, ImageTk
+from markdown_source import FORMATS, to_notebook_source
 from result_store import INVALID_CHARACTERS, folder_name, png_export_stem, publish_image, publish_named_pages
 
 
@@ -42,6 +43,8 @@ ACCENT = '#2e6047'
 CHOSEN = '#dceade'
 PICK_OUTPUT = '每次选择文件夹'
 UNTITLED = '未命名原稿'
+SOURCE_FILTERS = [('作业原稿（TXT / Markdown / MDX）', tuple('*'+suffix for suffix in FORMATS)),
+                  ('所有文件', '*.*')]
 
 
 @dataclass(frozen=True)
@@ -112,9 +115,10 @@ def notebook_paper(path=None):
 
 def read_source(path):
     try:
-        return path.read_text(encoding='utf-8-sig')
+        text = path.read_text(encoding='utf-8-sig')
     except UnicodeDecodeError:
-        return path.read_text(encoding='gb18030')
+        text = path.read_text(encoding='gb18030')
+    return to_notebook_source(text) if path.suffix.lower() in FORMATS[1:] else text
 
 
 def suggested_export_name(text, source_name=UNTITLED):
@@ -318,7 +322,7 @@ class NotebookWindow:
         self.forget_button = ttk.Button(parent, text='移出列表', command=self.forget_project, state='disabled')
         self.forget_button.pack(anchor='w')
         ttk.Separator(parent).pack(fill='x', pady=12)
-        ttk.Label(parent, text='项目 TXT', style='Side.TLabel').pack(anchor='w', pady=(0, 5))
+        ttk.Label(parent, text='项目原稿', style='Side.TLabel').pack(anchor='w', pady=(0, 5))
         files = ttk.Frame(parent, style='Side.TFrame')
         files.pack(fill='both', expand=True)
         self.file_list = self.sidebar_list(files, 8)
@@ -341,7 +345,7 @@ class NotebookWindow:
         toolbar.pack(fill='x', pady=(0, 7))
         ttk.Label(toolbar, text='原稿', style='Heading.TLabel').pack(side='left')
         ttk.Label(toolbar, textvariable=self.source_name, style='File.TLabel', width=18).pack(side='left', padx=9)
-        ttk.Button(toolbar, text='打开 TXT', command=self.open_text).pack(side='right')
+        ttk.Button(toolbar, text='打开原稿', command=self.open_text).pack(side='right')
         ttk.Button(toolbar, text='示例', command=lambda: self.set_text(SAMPLE, '抽样示例')).pack(side='right', padx=5)
         self.text = ScrolledText(editor, wrap='word', width=30, height=5, undo=True,
                                  font=('Microsoft YaHei UI', 11), padx=9, pady=8,
@@ -526,13 +530,13 @@ class NotebookWindow:
         self.project_path_label.configure(text=str(self.project))
         try:
             self.source_files = sorted((file for file in self.project.iterdir()
-                                        if file.suffix.lower() == '.txt' and file.is_file() and not file.is_symlink()),
+                                        if file.suffix.lower() in FORMATS and file.is_file() and not file.is_symlink()),
                                        key=lambda file: file.name.casefold())
         except OSError:
             self.file_list.insert('end', '无法打开此文件夹')
             return
         if not self.source_files:
-            self.file_list.insert('end', '此文件夹暂无 TXT')
+            self.file_list.insert('end', '此文件夹暂无 TXT、Markdown 或 MDX')
         for file in self.source_files:
             self.file_list.insert('end', file.name)
 
@@ -592,8 +596,8 @@ class NotebookWindow:
             self.set_material(kind, Path(path))
 
     def open_text(self):
-        if filename := filedialog.askopenfilename(parent=self.root, initialdir=self.project or self.destination,
-                                                  filetypes=[('文本文件', '*.txt'), ('所有文件', '*.*')]):
+        if filename := filedialog.askopenfilename(parent=self.root, title='打开作业原稿',
+                                                  initialdir=self.project or self.destination, filetypes=SOURCE_FILTERS):
             self.load_text(Path(filename))
 
     def load_text(self, file):
@@ -624,7 +628,7 @@ class NotebookWindow:
             return
         text = self.text.get('1.0', 'end-1c')
         if not text.strip():
-            self.status.configure(text='请先打开 TXT 或输入原稿。')
+            self.status.configure(text='请先打开原稿或输入正文。')
             self.text.focus_set()
             return
         destination = Path(self.preview_folder.name)
@@ -802,7 +806,7 @@ class NotebookWindow:
 
 def main():
     parser = argparse.ArgumentParser(description=TITLE)
-    parser.add_argument('--render', type=Path, help='直接排版一个 TXT 文件')
+    parser.add_argument('--render', type=Path, help='直接排版 TXT、Markdown 或 MDX 原稿')
     parser.add_argument('--output', type=Path, help='PNG 导出文件夹')
     parser.add_argument('--name', help='导出的 PNG 名称，多页使用同一名称加页码')
     parser.add_argument('--portable', action='store_true', help='使用打包的字体和默认横格')

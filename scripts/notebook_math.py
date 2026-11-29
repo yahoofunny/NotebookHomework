@@ -61,15 +61,17 @@ def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=F
         layers.append((mask, left, top))
     width = max(round(parsed.width)+pad*2, max((x+img.width for img,x,y in layers), default=0)+pad)
     height = max(round(parsed.height)+pad*2, max((y+img.height for img,x,y in layers), default=0)+pad)
-    if any(x < 0 or y < 0 for _,x,y in layers):
-        raise ValueError('公式字形超出排版边界。')
-    tile = Image.new('L', (width, height))
+    # Handwriting glyphs can extend past the parsed math box, such as the hook of j.
+    shift_x = max(0, -min((x for _, x, _ in layers), default=0))
+    shift_y = max(0, -min((y for _, _, y in layers), default=0))
+    baseline += shift_y
+    tile = Image.new('L', (width+shift_x, height+shift_y))
     for image,x,y in layers:
-        max_paste(tile, image, (x,y))
+        max_paste(tile, image, (x+shift_x, y+shift_y))
     draw = ImageDraw.Draw(tile)
     for x,y,w,h in parsed.rects:
         top = baseline-y-h
-        left, right, bar_y = round(pad+x), round(pad+x+w), round(top+h/2)
+        left, right, bar_y = round(pad+x)+shift_x, round(pad+x+w)+shift_x, round(top+h/2)
         points = [(left, bar_y), (right, bar_y)]
         if with_placement and w >= 60:
             rise = min(4, round(w/60))
@@ -80,5 +82,5 @@ def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=F
         raise ValueError('公式没有生成笔画。')
     cropped = tile.crop(bounds)
     if with_placement:
-        return cropped, bounds[1]-baseline, None if equal_x is None else equal_x-bounds[0]
+        return cropped, bounds[1]-baseline, None if equal_x is None else equal_x+shift_x-bounds[0]
     return cropped
