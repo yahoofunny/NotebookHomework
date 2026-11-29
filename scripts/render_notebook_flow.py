@@ -255,6 +255,8 @@ def equation_parts(expression):
             depth += 1
         elif char in ')]}':
             depth = max(0, depth-1)
+        elif char == ',' and not depth and expression[index+1:].strip():
+            edges.append(index+1)
         index += 1
     edges.append(len(expression))
     return [expression[left:right] for left, right in zip(edges, edges[1:])]
