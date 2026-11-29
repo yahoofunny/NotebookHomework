@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 
 TITLE = '作业本排版'
@@ -30,6 +30,16 @@ CONTROLS = (
     ('drift_probability', '单字起伏', 0, 100, 20, 100, '%', 1),
     ('drift_pixels', '起伏幅度', 0, 6, 3, 1, ' 像素', .5),
 )
+BACKGROUND = '#eeefea'
+PANEL = '#fcfcf8'
+SIDEBAR = '#f1f1eb'
+STAGE = '#e6e8e0'
+INK = '#252d26'
+MUTED = '#566257'
+RULE = '#d4d9ce'
+ACCENT = '#2e6047'
+CHOSEN = '#dceade'
+PICK_OUTPUT = '每次选择文件夹'
 
 
 @dataclass(frozen=True)
@@ -133,12 +143,18 @@ def read_preferences():
         return {}
 
 
+def stored_path(value):
+    return Path(value) if isinstance(value, str) and value else None
+
+
 class NotebookWindow:
     def __init__(self, root):
         self.root = root
         self.root.title(TITLE)
-        self.root.geometry('1180x790')
-        self.root.minsize(880, 610)
+        width = min(1360, max(980, root.winfo_screenwidth() - 90))
+        height = min(880, max(640, root.winfo_screenheight() - 125))
+        self.root.geometry(f'{width}x{height}')
+        self.root.minsize(980, 640)
         self.defaults = default_materials()
         self.materials = self.defaults
         self.preferences = read_preferences()
@@ -149,105 +165,391 @@ class NotebookWindow:
         self.keep_preview = None
         self.comparison = None
         self.photos = []
+        self.view_mode = 'single'
+        self.completed_view = None
         self.busy = False
         self.redraw_task = None
         self.controls = {}
+        self.commit_controls = []
         self.destination = Path.home()/'Documents'
+        self.exported_directory = None
+        candidates = self.preferences.get('projects', [])
+        self.projects = list(dict.fromkeys(path for item in candidates
+                                           if (path := stored_path(item)))) if isinstance(candidates, list) else []
+        self.project = stored_path(self.preferences.get('active_project'))
+        if self.project not in self.projects:
+            self.project = self.projects[0] if self.projects else None
+        self.output_project = stored_path(self.preferences.get('output_project'))
+        if self.output_project not in self.projects:
+            self.output_project = None
+        self.source_files = []
+        self.source_name = tk.StringVar(value='未命名原稿')
+        self.document_size = tk.StringVar(value='0 字')
         for key in ('font', 'paper'):
-            saved = self.preferences.get(key)
-            if saved and Path(saved).is_file():
-                self.set_material(key, Path(saved), update=False)
+            saved = stored_path(self.preferences.get(key))
+            if saved and saved.is_file():
+                self.set_material(key, saved, update=False)
         if self.preferences.get('paper') == 'built-in':
             self.set_material('paper', None, update=False)
-        saved_dir = self.preferences.get('destination')
-        if saved_dir and Path(saved_dir).is_dir():
-            self.destination = Path(saved_dir)
+        saved_dir = stored_path(self.preferences.get('destination'))
+        if saved_dir and saved_dir.is_dir():
+            self.destination = saved_dir
         self.build()
         self.root.protocol('WM_DELETE_WINDOW', self.close)
 
     def build(self):
         style = ttk.Style(self.root)
         style.theme_use('clam')
-        self.root.configure(background='#eff3ee')
-        style.configure('.', font=('Microsoft YaHei UI', 10), background='#eff3ee', foreground='#23342b')
-        style.configure('Title.TLabel', font=('Microsoft YaHei UI', 20, 'bold'))
-        style.configure('Accent.TButton', background='#255746', foreground='white', padding=(12, 7))
-        style.map('Accent.TButton', background=[('disabled', '#a8b7ad'), ('active', '#356d5a')])
-        style.configure('TButton', padding=(8, 5))
-        style.configure('TLabelframe', background='#eff3ee', padding=12)
+        self.root.configure(background=BACKGROUND)
+        style.configure('.', font=('Microsoft YaHei UI', 10), background=PANEL, foreground=INK)
+        style.configure('Title.TLabel', font=('Microsoft YaHei UI', 18, 'bold'))
+        style.configure('Heading.TLabel', font=('Microsoft YaHei UI', 11, 'bold'))
+        style.configure('File.TLabel', foreground=MUTED)
+        style.configure('Muted.TLabel', foreground=MUTED, font=('Microsoft YaHei UI', 9))
+        style.configure('Side.TFrame', background=SIDEBAR)
+        style.configure('Side.TLabel', background=SIDEBAR, foreground=MUTED)
+        style.configure('TSeparator', background=RULE)
+        style.configure('TButton', padding=(9, 5), width=0, borderwidth=1, background=PANEL,
+                        bordercolor=RULE, lightcolor=PANEL, darkcolor=PANEL)
+        style.map('TButton', background=[('active', SIDEBAR)], foreground=[('disabled', '#7b857c')])
+        style.configure('Accent.TButton', background=ACCENT, foreground='white', padding=(13, 6),
+                        bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
+        style.map('Accent.TButton', background=[('disabled', '#d0dbd1'), ('active', '#3b7357')],
+                  foreground=[('disabled', '#4a594d'), ('!disabled', 'white')])
+        style.configure('TSpinbox', arrowsize=9, padding=3, background=PANEL, fieldbackground='#ffffff',
+                        bordercolor=RULE, lightcolor=PANEL, darkcolor=PANEL)
+        style.configure('Horizontal.TProgressbar', background=ACCENT, troughcolor=STAGE)
+        self.slider_style(style)
 
-        shell = ttk.Frame(self.root, padding=(18, 14))
-        shell.pack(fill='both', expand=True)
-        header = ttk.Frame(shell)
-        header.pack(fill='x', pady=(0, 10))
+        header = ttk.Frame(self.root, padding=(15, 10))
+        header.pack(fill='x')
         ttk.Label(header, text=TITLE, style='Title.TLabel').pack(side='left')
-        ttk.Button(header, text='选择背景', command=lambda: self.choose_material('paper')).pack(side='right')
-        ttk.Button(header, text='选择字体', command=lambda: self.choose_material('font')).pack(side='right', padx=6)
-        ttk.Button(header, text='用默认横格', command=lambda: self.set_material('paper', None)).pack(side='right')
-        self.material_label = ttk.Label(shell)
-        self.material_label.pack(anchor='w', pady=(0, 8))
-        self.show_materials()
+        self.export_button = ttk.Button(header, text='导出 PNG', style='Accent.TButton', command=lambda: self.start(False))
+        self.export_button.pack(side='right')
+        self.preview_button = ttk.Button(header, text='预览第一页', command=lambda: self.start(True))
+        self.preview_button.pack(side='right', padx=(7, 8))
+        self.inspector_button = ttk.Button(header, text='收起设置', command=self.toggle_inspector)
+        self.inspector_button.pack(side='right')
+        ttk.Separator(self.root).pack(fill='x')
 
-        split = ttk.Panedwindow(shell, orient='horizontal')
-        split.pack(fill='both', expand=True)
-        left, right = ttk.Frame(split, padding=(0, 0, 12, 0)), ttk.Frame(split, padding=(10, 0, 0, 0))
-        split.add(left, weight=1)
-        split.add(right, weight=2)
-        toolbar = ttk.Frame(left)
-        toolbar.pack(fill='x')
-        ttk.Button(toolbar, text='打开 TXT', command=self.open_text).pack(side='left')
-        ttk.Button(toolbar, text='载入示例', command=lambda: self.set_text(SAMPLE)).pack(side='left', padx=6)
-        self.text = ScrolledText(left, wrap='word', width=36, height=10, undo=True,
-                                 font=('Microsoft YaHei UI', 11), padx=10, pady=9,
-                                 background='#fffefa', foreground='#24352b', relief='flat')
-        self.text.pack(fill='both', expand=True, pady=(9, 10))
+        workspace = tk.Frame(self.root, background=RULE)
+        workspace.pack(fill='both', expand=True)
+        workspace.columnconfigure(1, weight=1, minsize=460)
+        workspace.rowconfigure(0, weight=1)
+        project_pane = ttk.Frame(workspace, padding=(12, 13), width=210, style='Side.TFrame')
+        project_pane.grid(row=0, column=0, sticky='nsew')
+        self.build_projects(project_pane)
 
-        settings = ttk.Labelframe(left, text='排版参数')
-        settings.pack(fill='x')
-        settings.columnconfigure(1, weight=1)
+        central = ttk.Panedwindow(workspace, orient='vertical')
+        central.grid(row=0, column=1, sticky='nsew', padx=1)
+        editor = ttk.Frame(central, padding=(14, 9))
+        viewer = ttk.Frame(central, padding=(12, 8))
+        central.add(editor, weight=0)
+        central.add(viewer, weight=1)
+        self.build_editor(editor)
+        self.build_viewer(viewer)
+        self.root.after_idle(lambda: central.sashpos(0, 196))
+
+        self.inspector = ttk.Frame(workspace, padding=(14, 13), width=258)
+        self.inspector.grid(row=0, column=2, sticky='nsew')
+        self.build_inspector(self.inspector)
+
+        dock = ttk.Frame(self.root, padding=(13, 9))
+        ttk.Separator(self.root).pack(fill='x')
+        dock.pack(fill='x')
+        self.status = ttk.Label(dock, text='就绪', width=25, style='Muted.TLabel')
+        self.status.pack(side='left', fill='x', expand=True)
+        self.progress = ttk.Progressbar(dock, mode='indeterminate', length=74)
+        self.open_output_button = ttk.Button(dock, text='打开结果目录', command=self.open_output, state='disabled')
+        self.open_output_button.pack(side='right')
+        self.output_choice = ttk.Combobox(dock, state='readonly', width=22)
+        self.output_choice.pack(side='right', padx=(6, 8))
+        self.output_choice.bind('<<ComboboxSelected>>', self.select_output_project)
+        ttk.Label(dock, text='保存到', style='Muted.TLabel').pack(side='right')
+        self.refresh_projects()
+        self.root.bind('<Control-o>', lambda _event: self.keyboard(self.open_text))
+        self.root.bind('<Control-Return>', lambda _event: self.keyboard(lambda: self.start(True)))
+        self.root.bind('<Control-Shift-S>', lambda _event: self.keyboard(lambda: self.start(False)))
+        self.draw_preview()
+
+    def keyboard(self, action):
+        action()
+        return 'break'
+
+    def slider_style(self, style):
+        track = Image.new('RGBA', (18, 14))
+        ImageDraw.Draw(track).rounded_rectangle((0, 5, 17, 8), radius=2, fill=RULE)
+        knob = Image.new('RGBA', (14, 14))
+        ImageDraw.Draw(knob).ellipse((2, 2, 11, 11), fill=ACCENT)
+        images = ImageTk.PhotoImage(track), ImageTk.PhotoImage(knob)
+        self.slider_images = images
+        style.element_create('Notebook.Scale.trough', 'image', images[0], border=(6, 0, 6, 0), sticky='ew')
+        style.element_create('Notebook.Scale.slider', 'image', images[1])
+        style.layout('Horizontal.Notebook.TScale', [('Notebook.Scale.trough', {
+            'sticky': 'ew', 'children': [('Notebook.Scale.slider', {'side': 'left', 'sticky': ''})]
+        })])
+
+    def build_projects(self, parent):
+        ttk.Label(parent, text='项目', font=('Microsoft YaHei UI', 11, 'bold'), style='Side.TLabel').pack(anchor='w')
+        ttk.Button(parent, text='+  导入文件夹', command=self.import_project).pack(fill='x', pady=(8, 9))
+        self.project_list = self.sidebar_list(parent, 1)
+        self.project_list.pack(fill='x')
+        self.project_list.bind('<<ListboxSelect>>', self.select_project)
+        self.project_path_label = ttk.Label(parent, text='尚未导入项目', style='Side.TLabel', wraplength=181)
+        self.project_path_label.pack(fill='x', pady=(7, 8))
+        self.forget_button = ttk.Button(parent, text='移出列表', command=self.forget_project, state='disabled')
+        self.forget_button.pack(anchor='w')
+        ttk.Separator(parent).pack(fill='x', pady=12)
+        ttk.Label(parent, text='项目 TXT', style='Side.TLabel').pack(anchor='w', pady=(0, 5))
+        files = ttk.Frame(parent, style='Side.TFrame')
+        files.pack(fill='both', expand=True)
+        self.file_list = self.sidebar_list(files, 8)
+        self.file_list.pack(side='left', fill='both', expand=True)
+        scroll = ttk.Scrollbar(files, orient='vertical', command=self.file_list.yview)
+        scroll.pack(side='right', fill='y')
+        self.file_list.configure(yscrollcommand=scroll.set)
+        self.file_list.bind('<Double-Button-1>', self.open_project_text)
+        self.file_list.bind('<Return>', self.open_project_text)
+
+    @staticmethod
+    def sidebar_list(parent, height):
+        return tk.Listbox(parent, width=21, height=height, exportselection=False, relief='flat',
+                          highlightthickness=0, background=SIDEBAR, foreground=INK,
+                          activestyle='none', selectbackground=CHOSEN, selectforeground=INK,
+                          font=('Microsoft YaHei UI', 10))
+
+    def build_editor(self, editor):
+        toolbar = ttk.Frame(editor)
+        toolbar.pack(fill='x', pady=(0, 7))
+        ttk.Label(toolbar, text='原稿', style='Heading.TLabel').pack(side='left')
+        ttk.Label(toolbar, textvariable=self.source_name, style='File.TLabel', width=18).pack(side='left', padx=9)
+        ttk.Button(toolbar, text='打开 TXT', command=self.open_text).pack(side='right')
+        ttk.Button(toolbar, text='示例', command=lambda: self.set_text(SAMPLE, '抽样示例')).pack(side='right', padx=5)
+        self.text = ScrolledText(editor, wrap='word', width=30, height=5, undo=True,
+                                 font=('Microsoft YaHei UI', 11), padx=9, pady=8,
+                                 background='#ffffff', foreground=INK, insertbackground=INK,
+                                 selectbackground=CHOSEN, relief='flat', highlightthickness=1,
+                                 highlightbackground=RULE, highlightcolor=ACCENT)
+        self.text.pack(fill='both', expand=True)
+        self.text.bind('<<Modified>>', self.text_changed)
+        hint = ttk.Frame(editor)
+        hint.pack(fill='x', pady=(5, 0))
+        ttk.Label(hint, text='用 $…$ 插入公式', style='Muted.TLabel').pack(side='left')
+        ttk.Label(hint, textvariable=self.document_size, style='Muted.TLabel').pack(side='right')
+
+    def build_inspector(self, parent):
+        ttk.Label(parent, text='排版设置', style='Heading.TLabel').pack(anchor='w')
+        ttk.Separator(parent).pack(fill='x', pady=8)
         saved_controls = self.preferences.get('controls', {})
         if not isinstance(saved_controls, dict):
             saved_controls = {}
-        for row, (key, label, low, high, initial, _, unit, step) in enumerate(CONTROLS):
-            ttk.Label(settings, text=label).grid(row=row, column=0, sticky='w', padx=(0, 9), pady=3)
-            value = tk.DoubleVar(value=initial)
-            output = ttk.Label(settings, width=9, anchor='e')
-            output.grid(row=row, column=2, sticky='e', padx=(8, 0))
-            ttk.Scale(settings, from_=low, to=high, variable=value, length=124).grid(row=row, column=1, sticky='ew')
-            saved = saved_controls.get(key, initial)
-            if type(saved) in (int,float) and low <= saved <= high:
-                value.set(saved)
-            self.controls[key] = value
-            value.trace_add('write', lambda *_args, v=value, suffix=unit, t=output, s=step:
-                            t.configure(text=f'{round(v.get()/s)*s:g}{suffix}'))
-            output.configure(text=f'{round(value.get()/step)*step:g}{unit}')
-        ttk.Button(settings, text='恢复默认', command=self.reset).grid(row=len(CONTROLS), column=2, pady=(5, 0), sticky='e')
-        buttons = ttk.Frame(left)
-        buttons.pack(fill='x', pady=(10, 0))
-        self.preview_button = ttk.Button(buttons, text='预览第一页', command=lambda: self.start(True))
-        self.preview_button.pack(side='left')
-        self.export_button = ttk.Button(buttons, text='导出全部 PNG', style='Accent.TButton', command=lambda: self.start(False))
-        self.export_button.pack(side='left', padx=7)
+        for name, controls in (('版式', CONTROLS[:3]), ('笔迹', CONTROLS[3:])):
+            settings = ttk.Frame(parent)
+            settings.pack(fill='x', pady=(0, 7))
+            ttk.Label(settings, text=name, style='Muted.TLabel').pack(anchor='w', pady=(0, 4))
+            for control in controls:
+                self.build_slider(settings, control, saved_controls)
+        ttk.Button(parent, text='恢复默认', command=self.reset).pack(anchor='w', pady=(0, 7))
+        ttk.Separator(parent).pack(fill='x', pady=(3, 8))
+        ttk.Label(parent, text='素材', style='Heading.TLabel').pack(anchor='w')
+        self.current_font_label = ttk.Label(parent, style='Muted.TLabel', width=23)
+        self.current_font_label.pack(anchor='w', pady=(5, 3))
+        ttk.Button(parent, text='选择字体', command=lambda: self.choose_material('font')).pack(anchor='w')
+        self.current_paper_label = ttk.Label(parent, style='Muted.TLabel', width=23)
+        self.current_paper_label.pack(anchor='w', pady=(7, 3))
+        paper = ttk.Frame(parent)
+        paper.pack(fill='x')
+        ttk.Button(paper, text='选择背景', command=lambda: self.choose_material('paper')).pack(side='left')
+        ttk.Button(paper, text='默认横格', command=lambda: self.set_material('paper', None)).pack(side='left', padx=4)
+        self.show_materials()
 
-        nav = ttk.Frame(right)
-        nav.pack(fill='x', pady=(0, 8))
-        self.title_preview = ttk.Label(nav, text='预览')
+    def build_slider(self, settings, control, saved_controls):
+        key, label, low, high, initial, _, unit, step = control
+        row = ttk.Frame(settings)
+        row.pack(fill='x', pady=2)
+        ttk.Label(row, text=label, width=9).pack(side='left')
+        value = tk.DoubleVar(value=initial)
+        field = tk.StringVar()
+        spin = ttk.Spinbox(row, from_=low, to=high, increment=step, textvariable=field, width=5)
+        ttk.Label(row, text=unit.strip(), style='Muted.TLabel', width=3, anchor='e').pack(side='right')
+        spin.pack(side='right', padx=(4, 0))
+        ttk.Scale(row, from_=low, to=high, length=71, variable=value,
+                  style='Horizontal.Notebook.TScale').pack(side='left', expand=True, fill='x')
+        saved = saved_controls.get(key, initial)
+        if type(saved) in (int, float) and low <= saved <= high:
+            value.set(saved)
+        self.controls[key] = value
+
+        def update_field(*_args):
+            field.set(f'{round(value.get()/step)*step:g}')
+            self.preview_status()
+
+        def commit(_event=None):
+            try:
+                count = float(field.get())
+                if low <= count <= high:
+                    value.set(round(count/step)*step)
+            except ValueError:
+                pass
+            update_field()
+
+        spin.configure(command=commit)
+        spin.bind('<Return>', commit)
+        spin.bind('<FocusOut>', commit)
+        value.trace_add('write', update_field)
+        self.commit_controls.append(commit)
+        update_field()
+
+    def build_viewer(self, viewer):
+        nav = ttk.Frame(viewer)
+        nav.pack(fill='x', pady=(0, 7))
+        self.title_preview = ttk.Label(nav, text='预览', style='Heading.TLabel')
         self.title_preview.pack(side='left')
+        self.preview_indicator = ttk.Label(nav, text='', style='Muted.TLabel')
+        self.preview_indicator.pack(side='left', padx=8)
         self.next_page = ttk.Button(nav, text='下一页', command=lambda: self.turn(1), state='disabled')
         self.next_page.pack(side='right')
         self.previous_page = ttk.Button(nav, text='上一页', command=lambda: self.turn(-1), state='disabled')
-        self.previous_page.pack(side='right', padx=5)
-        self.preview_area = ttk.Frame(right)
-        self.preview_area.pack(fill='both', expand=True)
+        self.previous_page.pack(side='right', padx=4)
+        self.zoom = ttk.Combobox(nav, state='readonly', values=('适合窗口', '50%', '75%', '100%'), width=8)
+        self.zoom.current(0)
+        self.zoom.pack(side='right', padx=4)
+        self.zoom.bind('<<ComboboxSelected>>', self.refresh_view)
+        self.compare_button = ttk.Button(nav, text='调参对比', command=self.toggle_preview, state='disabled')
+        self.compare_button.pack(side='right', padx=4)
+
+        stage = ttk.Frame(viewer)
+        stage.pack(fill='both', expand=True)
+        stage.columnconfigure(0, weight=1)
+        stage.rowconfigure(0, weight=1)
+        self.preview_area = tk.Canvas(stage, background=STAGE, highlightthickness=0, width=420, height=200)
+        self.preview_area.grid(row=0, column=0, sticky='nsew')
+        self.scroll_y = ttk.Scrollbar(stage, orient='vertical', command=self.preview_area.yview)
+        self.scroll_x = ttk.Scrollbar(stage, orient='horizontal', command=self.preview_area.xview)
+        self.preview_area.configure(yscrollcommand=self.scroll_y.set, xscrollcommand=self.scroll_x.set)
         self.preview_area.bind('<Configure>', self.schedule_redraw)
-        self.status = ttk.Label(shell, text='打开 TXT 或粘贴原稿，点预览查看效果。')
-        self.status.pack(anchor='w', pady=(12, 0))
+        self.preview_area.bind('<MouseWheel>', lambda e: self.preview_area.yview_scroll(-int(e.delta/120)*3, 'units'))
+        self.preview_area.bind('<Shift-MouseWheel>', lambda e: self.preview_area.xview_scroll(-int(e.delta/120)*3, 'units'))
+
+    def toggle_inspector(self):
+        if self.inspector.winfo_ismapped():
+            self.inspector.grid_remove()
+            self.inspector_button.configure(text='排版设置')
+        else:
+            self.inspector.grid()
+            self.inspector_button.configure(text='收起设置')
+
+    def toggle_preview(self):
+        self.view_mode = 'single' if self.view_mode == 'compare' else 'compare'
+        self.refresh_view()
+
+    def refresh_view(self, _event=None):
+        self.preview_area.xview_moveto(0)
+        self.preview_area.yview_moveto(0)
         self.draw_preview()
+
+    def preview_status(self):
+        if not hasattr(self, 'preview_indicator') or self.completed_view is None:
+            return
+        text = self.text.get('1.0', 'end-1c')
+        current = (text, self.materials), self.current_values()
+        self.preview_indicator.configure(text='' if current == self.completed_view else '待更新')
+
+    def text_changed(self, _event=None):
+        if self.text.edit_modified():
+            self.text.edit_modified(False)
+            content = self.text.get('1.0', 'end-1c')
+            self.document_size.set(f'{sum(not char.isspace() for char in content):,} 字')
+            self.preview_status()
+
+    def import_project(self):
+        selected = filedialog.askdirectory(parent=self.root, title='选择要导入的项目文件夹', mustexist=True,
+                                             initialdir=self.project or self.destination)
+        if not selected:
+            return
+        project = Path(selected).resolve()
+        first = not self.projects
+        if project not in self.projects:
+            self.projects.append(project)
+        self.project = project
+        if first:
+            self.output_project = project
+        self.refresh_projects()
+        self.save_preferences()
+
+    def refresh_projects(self):
+        labels = []
+        names = [path.name or str(path) for path in self.projects]
+        self.project_list.delete(0, 'end')
+        for project, name in zip(self.projects, names, strict=True):
+            label = name if names.count(name) == 1 else f'{name} · {project.parent}'
+            labels.append(label)
+            self.project_list.insert('end', label)
+        if self.project in self.projects:
+            index = self.projects.index(self.project)
+            self.project_list.selection_set(index)
+            self.project_list.see(index)
+        self.project_list.configure(height=max(1, min(len(self.projects), 6)))
+        self.output_choice.configure(values=(PICK_OUTPUT, *labels))
+        self.output_choice.current(self.projects.index(self.output_project)+1 if self.output_project in self.projects else 0)
+        self.refresh_project_files()
+
+    def refresh_project_files(self):
+        self.source_files = []
+        self.file_list.delete(0, 'end')
+        self.forget_button.configure(state='normal' if self.project else 'disabled')
+        if not self.project:
+            self.project_path_label.configure(text='尚未导入项目')
+            return
+        self.project_path_label.configure(text=str(self.project))
+        try:
+            self.source_files = sorted((file for file in self.project.iterdir()
+                                        if file.suffix.lower() == '.txt' and file.is_file() and not file.is_symlink()),
+                                       key=lambda file: file.name.casefold())
+        except OSError:
+            self.file_list.insert('end', '无法打开此文件夹')
+            return
+        if not self.source_files:
+            self.file_list.insert('end', '此文件夹暂无 TXT')
+        for file in self.source_files:
+            self.file_list.insert('end', file.name)
+
+    def select_project(self, _event=None):
+        selected = self.project_list.curselection()
+        if selected:
+            self.project = self.projects[selected[0]]
+            self.refresh_project_files()
+            self.save_preferences()
+
+    def select_output_project(self, _event=None):
+        selected = self.output_choice.current()
+        self.output_project = self.projects[selected-1] if selected > 0 else None
+        self.save_preferences()
+
+    def forget_project(self):
+        if self.project not in self.projects:
+            return
+        self.projects.remove(self.project)
+        if self.output_project == self.project:
+            self.output_project = None
+        self.project = self.projects[0] if self.projects else None
+        self.refresh_projects()
+        self.save_preferences()
+
+    def open_project_text(self, _event=None):
+        selected = self.file_list.curselection()
+        if selected and selected[0] < len(self.source_files):
+            self.load_text(self.source_files[selected[0]])
+
+    def open_output(self):
+        if self.exported_directory and self.exported_directory.is_dir():
+            os.startfile(self.exported_directory)
 
     def show_materials(self):
         font_name = '作业本细笔 日常全量' if 'Example-Everyday' in self.materials.font.name else self.materials.font.stem
         paper = self.materials.paper.name if self.materials.paper else '默认横格'
-        self.material_label.configure(text=f'{font_name}   ·   {paper}')
+        self.current_font_label.configure(text=font_name)
+        self.current_paper_label.configure(text=paper)
 
     def set_material(self, kind, value, *, update=True):
         current = self.materials
@@ -260,6 +562,7 @@ class NotebookWindow:
             self.materials = Materials(current.font, value, current.records, current.spacing_file)
         if update:
             self.show_materials()
+            self.preview_status()
 
     def choose_material(self, kind):
         filters = [('字体文件', '*.ttf *.otf')] if kind == 'font' else [('纸面图片', '*.png *.jpg *.jpeg')]
@@ -267,15 +570,22 @@ class NotebookWindow:
             self.set_material(kind, Path(path))
 
     def open_text(self):
-        if filename := filedialog.askopenfilename(parent=self.root, filetypes=[('文本文件', '*.txt'), ('所有文件', '*.*')]):
-            try:
-                self.set_text(read_source(Path(filename)))
-            except (OSError, UnicodeError) as exc:
-                messagebox.showerror(TITLE, str(exc), parent=self.root)
+        if filename := filedialog.askopenfilename(parent=self.root, initialdir=self.project or self.destination,
+                                                  filetypes=[('文本文件', '*.txt'), ('所有文件', '*.*')]):
+            self.load_text(Path(filename))
 
-    def set_text(self, text):
+    def load_text(self, file):
+        try:
+            self.set_text(read_source(file), file.name)
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror(TITLE, str(exc), parent=self.root)
+
+    def set_text(self, text, name='未命名原稿'):
         self.text.delete('1.0', 'end')
         self.text.insert('1.0', text)
+        self.text.edit_reset()
+        self.source_name.set(name)
+        self.text_changed()
 
     def reset(self):
         for key, _, _, _, value, *_ in CONTROLS:
@@ -295,16 +605,27 @@ class NotebookWindow:
             return
         destination = Path(self.preview_folder.name)
         if not preview:
-            path = filedialog.askdirectory(parent=self.root, initialdir=self.destination, title='选择 PNG 保存文件夹')
-            if not path:
+            if self.output_project is not None:
+                destination = self.output_project
+            else:
+                path = filedialog.askdirectory(parent=self.root, initialdir=self.destination, title='选择 PNG 保存文件夹')
+                if not path:
+                    return
+                destination = Path(path)
+            if not destination.is_dir():
+                self.status.configure(text='保存项目的文件夹不可用，请重新选择。')
                 return
-            self.destination = destination = Path(path)
+            self.destination = destination
+        for commit in self.commit_controls:
+            commit()
         settings = self.current_values()
         materials = self.materials
         self.busy = True
         self.preview_button.state(['disabled'])
         self.export_button.state(['disabled'])
         self.status.configure(text='正在生成首页预览…' if preview else '正在排版并导出全部页面…')
+        self.progress.pack(side='left', padx=6)
+        self.progress.start(12)
 
         def work():
             try:
@@ -323,6 +644,8 @@ class NotebookWindow:
             self.root.after(100, self.finished, preview, identity, settings)
             return
         self.busy = False
+        self.progress.stop()
+        self.progress.pack_forget()
         self.preview_button.state(['!disabled'])
         self.export_button.state(['!disabled'])
         if error:
@@ -334,16 +657,21 @@ class NotebookWindow:
             if self.keep_preview and self.keep_preview[:2] != (identity, settings) and self.keep_preview[0] == identity:
                 self.comparison = self.keep_preview[2]
             self.keep_preview = identity, settings, pages[0]
-            self.status.configure(text='预览已更新。调参后可再次预览对比。')
+            self.status.configure(text='首页预览已更新')
         else:
-            self.status.configure(text=f'已导出 {len(pages)} 页 · {self.destination}')
+            self.exported_directory = pages[0].parent
+            self.open_output_button.configure(state='normal')
+            self.status.configure(text=f'已导出 {len(pages)} 页 · {self.exported_directory.name}')
         self.pages, self.page_index = pages, 0
-        self.draw_preview()
+        self.view_mode = 'compare' if self.comparison else 'single'
+        self.completed_view = identity, settings
+        self.preview_status()
+        self.refresh_view()
         self.save_preferences()
 
     def turn(self, step):
         self.page_index = max(0, min(self.page_index+step, len(self.pages)-1))
-        self.draw_preview()
+        self.refresh_view()
 
     def schedule_redraw(self, _event):
         if self.redraw_task is not None:
@@ -352,30 +680,67 @@ class NotebookWindow:
 
     def draw_preview(self):
         self.redraw_task = None
-        for widget in self.preview_area.winfo_children():
-            widget.destroy()
+        canvas = self.preview_area
+        canvas.delete('all')
         self.photos = []
         count = len(self.pages)
         self.previous_page.configure(state='normal' if self.page_index else 'disabled')
         self.next_page.configure(state='normal' if self.page_index+1 < count else 'disabled')
-        self.title_preview.configure(text=f'第 {self.page_index+1} / {count} 页' if count > 1 else '预览')
+        self.title_preview.configure(text=f'预览 · {self.page_index+1}/{count}' if count else '预览')
+        self.compare_button.configure(text='单页显示' if self.view_mode == 'compare' else '调参对比',
+                                      state='normal' if self.comparison else 'disabled')
+        zoom_fit = self.zoom.current() == 0
+        if zoom_fit or not count:
+            self.scroll_y.grid_remove()
+            self.scroll_x.grid_remove()
+        else:
+            self.scroll_y.grid(row=0, column=1, sticky='ns')
+            self.scroll_x.grid(row=1, column=0, sticky='ew')
+        width, height = max(1, canvas.winfo_width()), max(1, canvas.winfo_height())
         if not count:
-            ttk.Label(self.preview_area, text='排版结果会显示在这里。').place(relx=.5, rely=.48, anchor='center')
+            mid_x, mid_y = width/2, height/2
+            canvas.create_rectangle(mid_x-19, mid_y-46, mid_x+19, mid_y-1, outline='#9ca99c', width=1)
+            for i in range(3):
+                y = mid_y-32+i*8
+                canvas.create_line(mid_x-11, y, mid_x+11, y, fill='#9ca99c')
+            canvas.create_text(mid_x, mid_y+22, text='点「预览第一页」查看排版效果', fill=MUTED,
+                               font=('Microsoft YaHei UI', 10))
+            canvas.configure(scrollregion=(0, 0, width, height))
             return
-        items = ([('上次预览', self.comparison)] if self.comparison else []) + [
-            ('本次预览' if self.comparison else '', self.pages[self.page_index])]
-        width = max(120, self.preview_area.winfo_width()//len(items)-14)
-        height = max(120, self.preview_area.winfo_height()-31)
+        comparing = self.view_mode == 'compare' and self.comparison is not None
+        items = ([('上次预览', self.comparison)] if comparing else []) + [
+            ('本次预览' if comparing else '', self.pages[self.page_index])]
+        max_width = max(60, (width-36)//len(items)-10)
+        max_height = max(60, height-(61 if comparing else 40))
+        scale = self.zoom.get()
         for label, path in items:
-            cell = ttk.Frame(self.preview_area)
-            cell.pack(side='left', fill='both', expand=True)
+            try:
+                with Image.open(path) as page:
+                    if scale == '适合窗口':
+                        page.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+                    else:
+                        ratio = int(scale.rstrip('%'))/100
+                        page = page.resize((round(page.width*ratio), round(page.height*ratio)), Image.Resampling.LANCZOS)
+                    self.photos.append(ImageTk.PhotoImage(page))
+            except OSError:
+                canvas.create_text(width/2, height/2, text='预览图片已移走，请重新预览。', fill=MUTED)
+                return
+        gap = 20
+        images_width = sum(photo.width() for photo in self.photos)+gap*(len(self.photos)-1)
+        images_height = max(photo.height() for photo in self.photos)
+        scroll_width = max(width, images_width+36)
+        scroll_height = max(height, images_height+(61 if comparing else 40))
+        x = (scroll_width-images_width)/2
+        y = (scroll_height-images_height)/2+(12 if comparing else 0)
+        for (label, _), picture in zip(items, self.photos, strict=True):
             if label:
-                ttk.Label(cell, text=label, anchor='center').pack(fill='x')
-            with Image.open(path) as page:
-                page.thumbnail((width, height), Image.Resampling.LANCZOS)
-                picture = ImageTk.PhotoImage(page)
-            self.photos.append(picture)
-            ttk.Label(cell, image=picture, anchor='center').pack(fill='both', expand=True)
+                canvas.create_text(x+picture.width()/2, y-10, anchor='s', text=label, fill=MUTED,
+                                   font=('Microsoft YaHei UI', 9))
+            canvas.create_rectangle(x+3, y+4, x+picture.width()+3, y+picture.height()+4,
+                                    fill='#cbd0c4', width=0)
+            canvas.create_image(x, y, image=picture, anchor='nw')
+            x += picture.width()+gap
+        canvas.configure(scrollregion=(0, 0, scroll_width, scroll_height))
 
     def save_preferences(self):
         try:
@@ -383,6 +748,9 @@ class NotebookWindow:
             data = {'font': str(self.materials.font) if self.materials.font != self.defaults.font else '',
                     'paper': str(self.materials.paper) if self.materials.paper else 'built-in',
                     'destination': str(self.destination),
+                    'projects': [str(project) for project in self.projects],
+                    'active_project': str(self.project) if self.project else '',
+                    'output_project': str(self.output_project) if self.output_project else '',
                     'controls': {key: value.get() for key, value in self.controls.items()}}
             temporary = PREFS.with_suffix('.tmp')
             temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
