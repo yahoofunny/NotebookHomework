@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 from fontTools.ttLib import TTFont
 
-from notebook_layout import CLAUSE_MARKS, PreviewSheet, is_han, natural_text_tile
+from notebook_layout import CHECK_MARKS, CLAUSE_MARKS, SCRIPT_DIGITS, PreviewSheet, is_han, natural_text_tile
 from notebook_words import han_word_starts
 import notebook_math
 
@@ -158,13 +158,15 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
             if not present:
                 advance += round(size*.115)
                 continue
-            missing = sorted({char for char in present if ord(char) not in supported})
-            if missing:
-                raise ValueError(f'第 {number} 行的字库缺字 {"".join(missing)}')
+            missing = {char for char in present if ord(char) not in supported}
+            unwritable = {char for char in missing if char not in CHECK_MARKS
+                          and (char not in SCRIPT_DIGITS or ord(SCRIPT_DIGITS[char]) not in supported)}
+            if unwritable:
+                raise ValueError(f'第 {number} 行的字库缺字 {"".join(sorted(unwritable))}')
             alternate = ''.join(map(choose, present))
             tile, left, top = natural_text_tile(present, alternate, size, font, rng, spacing,
                                               reference_motion=True, vertical_offset=vertical_offset,
-                                              tracking=size*settings.letter_spacing)
+                                              tracking=size*settings.letter_spacing, missing_symbols=missing)
             if fragment[0].isspace() and present[0] not in CLOSING:
                 advance += round(size*.060)
         x = advance + left

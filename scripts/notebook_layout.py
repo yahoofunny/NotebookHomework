@@ -15,6 +15,11 @@ PEN = (63, 56, 50)
 CLOSE_MARKS = '，。！？；：、）】》〉」』”’'
 COMPACT_MARKS = CLOSE_MARKS+'（《〈【「『“‘'
 CLAUSE_MARKS = '，。！？；：、'
+CHECK_MARKS = '✓✔'
+SUBSCRIPT_DIGITS = '₀₁₂₃₄₅₆₇₈₉'
+SUPERSCRIPT_DIGITS = '⁰¹²³⁴⁵⁶⁷⁸⁹'
+SCRIPT_DIGITS = {**dict(zip(SUBSCRIPT_DIGITS, '0123456789', strict=True)),
+                 **dict(zip(SUPERSCRIPT_DIGITS, '0123456789', strict=True))}
 
 
 def is_han(char):
@@ -56,8 +61,28 @@ def bounded_normal(rng, sigma, limit):
     return max(-limit, min(limit, rng.gauss(0, sigma)))
 
 
+def symbol_tile(char, size, font):
+    """Write common annotation marks when the selected font lacks their outlines."""
+    if char in CHECK_MARKS:
+        width, height = round(size*.61), round(size*.49)
+        tile = Image.new('L', (width, height))
+        points = [(round(x*width), round(y*height)) for x, y in
+                  ((.10, .51), (.26, .63), (.38, .86), (.62, .46), (.90, .12))]
+        stroke = max(1, round(size*(.047 if char == '✔' else .032)))
+        ImageDraw.Draw(tile).line(points, fill=255, width=stroke, joint='curve')
+        return tile, round(size*.04), -round(size*.51), round(size*.69)
+
+    subscript = char in SUBSCRIPT_DIGITS
+    digit = SCRIPT_DIGITS[char]
+    small_size = max(1, round(size*.66))
+    tile, left, top = text_tile(digit, small_size, font)
+    shift = round(size*(.14 if subscript else -.36))
+    return tile, left, top+shift, face_at(font, small_size).getlength(digit)
+
+
 def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
-                      steady=False, reference_motion=False, vertical_offset=None, tracking=0.):
+                      steady=False, reference_motion=False, vertical_offset=None, tracking=0.,
+                      missing_symbols=()):
     layers = []
     face = face_at(font, size)
     advance = 0.0
@@ -95,7 +120,11 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                 glyph_size = round(size*rng.uniform(.962, 1.038))
         else:
             rhythm *= .48
-        mark, bearing, top = text_tile(glyph, glyph_size, font)
+        if source in missing_symbols:
+            mark, bearing, top, glyph_advance = symbol_tile(source, glyph_size, font)
+        else:
+            mark, bearing, top = text_tile(glyph, glyph_size, font)
+            glyph_advance = face.getlength(glyph)
         left = round(advance)+bearing
         if chinese:
             if reference_motion:
@@ -147,7 +176,7 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                 advance += adjusted-left
                 left = adjusted
         layers.append((mark, left, top))
-        advance += face.getlength(glyph)+tracking
+        advance += glyph_advance+tracking
         if chinese:
             advance += rng.uniform(-.95, 1.05)*SCALE
         previous_ink_edge = left+bounds[2] if bounds else None
