@@ -1,5 +1,6 @@
 """Render formulas with the same notebook font used for text."""
 from pathlib import Path
+import re
 
 import numpy as np
 from matplotlib import font_manager, rcParams
@@ -7,6 +8,9 @@ from matplotlib.mathtext import MathTextParser
 from PIL import Image, ImageDraw, ImageOps
 
 from notebook_layout import face_at
+
+
+PMOD = re.compile(r'\\pmod(?![A-Za-z])[ \t]*(?:\{([^{}]+)\}|(\\[A-Za-z]+|[A-Za-z0-9]+))')
 
 
 def prepare_math(font_path):
@@ -24,6 +28,7 @@ def max_paste(target, mark, position):
 
 
 def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=False, vertical_offset=None):
+    expr = PMOD.sub(lambda match: r'\;(\mathrm{mod}\ '+(match[1] or match[2])+')', expr)
     prop = font_manager.FontProperties(fname=str(font_path), size=size)
     parsed = parser.parse('$'+expr+'$', dpi=72, prop=prop)
     pad = 18

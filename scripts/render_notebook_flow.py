@@ -30,7 +30,12 @@ TEXT_TOKEN = re.compile(r'\$[^$]+\$|[A-Za-z0-9_]+(?:[.\-][A-Za-z0-9_]+)*|[^\S\n]
 BREAK_PAGE = re.compile(r'<!--\s*pagebreak\s*-->|\\newpage\b|\f')
 OPENING = '（([《〈【「『“‘'
 CLOSING = '，。；、！？：,.!?;:）)]》〉】」』”’％%…'
-EQUATION_BREAK = re.compile(r'\\(?:pm|mp|leq|geq|approx|neq)(?![A-Za-z])|[=+−-]')
+EQUATION_BREAK = re.compile(
+    r'\\(?:pm|mp|leq|geq|approx|neq|ne|equiv|land|lor|wedge|vee|oplus|cap|cup|'
+    r'to|rightarrow|Rightarrow|Longrightarrow|leftrightarrow|Leftrightarrow|Longleftrightarrow)'
+    r'(?![A-Za-z])|[=+−-]')
+MATH_COMMAND = re.compile(r'\\(?:[A-Za-z]+|.)')
+MATH_DELIMITER = re.compile(r'\s*(?:\\(?:[A-Za-z]+|.)|.)')
 
 
 @dataclass(frozen=True)
@@ -221,12 +226,18 @@ def equation_parts(expression):
         char = expression[index]
         operator = EQUATION_BREAK.match(expression, index)
         if operator:
-            if not depth and index and expression[:index].strip() and expression[index-1] not in '^_':
-                edges.append(index)
+            if not depth:
+                term = expression[edges[-1]:index].strip()
+                if term and not term.endswith(('^', '_', r'\not')) and not EQUATION_BREAK.fullmatch(term):
+                    edges.append(index)
             index = operator.end()
             continue
-        if char == '\\' and index+1 < len(expression) and expression[index+1] in '{}[]':
-            index += 2
+        if char == '\\' and (command := MATH_COMMAND.match(expression, index)):
+            index = command.end()
+            if command[0] in (r'\left', r'\right'):
+                depth = max(0, depth + (1 if command[0] == r'\left' else -1))
+                if delimiter := MATH_DELIMITER.match(expression, index):
+                    index = delimiter.end()
             continue
         if char in '([{':
             depth += 1
@@ -263,34 +274,47 @@ def wrap_draft(draft, width, chooser, compose):
             first += 1
         if first == len(parts):
             break
-        initial = high = min(len(parts), first+56)
-        best = candidate(first, high)
-        stop = initial
+        stop = min(len(parts), first+56)
+        best = candidate(first, stop)
         if best is None:
-            low = first+1
-            while low < high:
+            low, high = first+1, stop-1
+            stop = first
+            while low <= high:
                 middle = (low+high)//2
-                if candidate(first, middle) is None:
-                    high = middle
+                trial = candidate(first, middle)
+                if trial is None:
+                    high = middle-1
                 else:
+                    best, stop = trial, middle
                     low = middle+1
-            stop = low-1
-        if not display:
-            remaining = parts[stop:]
-            if 0 < len(remaining) <= 5 and not any(part.startswith('$') for part in remaining):
+        if best is not None and not display:
+            preferred = stop
+            remaining = parts[stop:] if 0 < len(parts)-stop <= 5 else ()
+            if remaining and not any(part.startswith('$') for part in remaining):
                 letters = sum(char.isalnum() for part in remaining for char in part)
                 if 0 < letters < 3:
-                    stop = max(first+1, stop-(3-letters))
-            while stop > first:
-                head = ''.join(parts[first:stop]).rstrip()
-                tail = ''.join(parts[stop:min(len(parts), stop+5)]).lstrip()
+                    preferred = max(first+1, stop-(3-letters))
+            while preferred > first:
+                head = ''.join(parts[first:preferred]).rstrip()
+                tail = ''.join(parts[preferred:preferred+5]).lstrip()
                 if head and head[-1] not in OPENING and (not tail or tail[0] not in CLOSING):
-                    break
-                stop -= 1
-        if stop != initial:
-            best = candidate(first, stop) if stop > first else None
+                    trial = best if preferred == stop else candidate(first, preferred)
+                    if trial is not None:
+                        best, stop = trial, preferred
+                        break
+                preferred -= 1
         if best is None:
-            message = '有一段公式无法在可写宽度内排开，可降低字号或在运算符处拆开。' if display or parts[first].startswith('$') else '有一段文字无法在可写宽度内排开。'
+            token = parts[first]
+            inline = FORMULA.fullmatch(token) if not display else None
+            if inline:
+                fragments = [f'${part.strip()}$' for part in equation_parts(inline[1])]
+            else:
+                fragments = list(token) if not display and '$' not in token else []
+            if len(fragments) > 1:
+                parts[first:first+1] = fragments
+                continue
+            message = ('有一段公式无法在可写宽度内排开，可降低字号或在运算符处拆开。'
+                       if display or inline else '有一段文字无法在可写宽度内排开。')
             raise ValueError(f'原稿第 {draft.number} 行{message}')
         row, ink, trial = best
         chooser.counts = trial.counts
