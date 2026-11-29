@@ -750,7 +750,7 @@ class NotebookWindow:
         self.redraw_task = self.root.after(120, self.draw_preview)
 
     def draw_preview(self):
-        self.redraw_task = None
+        self.cancel_preview_redraw()
         canvas = self.preview_area
         canvas.delete('all')
         self.photos = []
@@ -810,6 +810,11 @@ class NotebookWindow:
             x += picture.width()+gap
         canvas.configure(scrollregion=(0, 0, scroll_width, scroll_height))
 
+    def cancel_preview_redraw(self):
+        if self.redraw_task is not None:
+            self.root.after_cancel(self.redraw_task)
+            self.redraw_task = None
+
     def save_preferences(self):
         try:
             for name, pane in (('projects', self.project_pane), ('editor', self.editor), ('inspector', self.inspector)):
@@ -834,6 +839,7 @@ class NotebookWindow:
         if self.busy:
             self.status.configure(text='请等这一轮排版完成后，再关闭窗口。')
             return
+        self.cancel_preview_redraw()
         self.save_preferences()
         self.preview_folder.cleanup()
         self.root.destroy()
