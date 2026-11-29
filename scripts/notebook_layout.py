@@ -8,8 +8,13 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from notebook_words import han_word_starts
+
 SCALE = 2
 PEN = (63, 56, 50)
+CLOSE_MARKS = '，。！？；：、）】》〉」』”’'
+COMPACT_MARKS = CLOSE_MARKS+'（《〈【「『“‘'
+CLAUSE_MARKS = '，。！？；：、'
 
 
 def is_han(char):
@@ -57,8 +62,13 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
     face = face_at(font, size)
     advance = 0.0
     previous_han = None
+    previous_ink_edge = None
     drift = 0.0
+    target_drift = 0.0
     rhythm = 0.0
+    word_starts = han_word_starts(original) if reference_motion else ()
+    low, typical, high = spacing['typical_ratios'] if spacing else (.03, .145, .27)
+    pair_ratios = spacing['pair_ratios'] if spacing else {}
     for index, (source, glyph) in enumerate(zip(original, varied, strict=True)):
         if source.isspace():
             gap = face.getlength(glyph)
@@ -69,15 +79,18 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                     gap = min(gap, size*.16)
             advance += gap
             previous_han = None
+            previous_ink_edge = None
             rhythm *= .38
             continue
         chinese = is_han(source)
+        new_word = index in word_starts
         glyph_size = size
         if chinese:
             if reference_motion:
-                rhythm = .72*rhythm+bounded_normal(rng, .47, .85)
-                variation = .018 + .024*rhythm + bounded_normal(rng, .048, .10)
-                glyph_size = round(size*(1+variation))
+                if new_word or previous_han is None:
+                    rhythm = .56*rhythm+bounded_normal(rng, .36, .73)
+                    target_drift = .40*target_drift+bounded_normal(rng, size*.033, size*.066)
+                glyph_size = round(size*(1+.015*rhythm))
             else:
                 glyph_size = round(size*rng.uniform(.962, 1.038))
         else:
@@ -86,45 +99,45 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
         left = round(advance)+bearing
         if chinese:
             if reference_motion:
-                direction = .92*rhythm + bounded_normal(rng, .94, 2.)
-                width = round(mark.width*(1.025+.062*rhythm+bounded_normal(rng, .030, .066)))
-                left -= (width-mark.width)//2
-                mark = mark.resize((width, mark.height), Image.Resampling.BICUBIC)
-                shear = .033*rhythm + bounded_normal(rng, .036, .078)
-                half_shift = shear*(mark.height-1)/2
-                extra = round(abs(half_shift))
-                if extra:
-                    mark = mark.transform((width+2*extra, mark.height), Image.Transform.AFFINE,
-                                          (1, -shear, half_shift-extra, 0, 1, 0), Image.Resampling.BICUBIC)
-                    left -= extra
-                mark = Image.blend(mark, mark.filter(ImageFilter.MaxFilter(3)), .24)
+                drift = .58*drift+.42*target_drift
+                top += round(drift)
             else:
                 tilt = 1.1 if steady else 2.3
                 direction = rng.uniform(-tilt, tilt)
-            turned = mark.rotate(direction, resample=Image.Resampling.BICUBIC, expand=True)
-            left -= (turned.width-mark.width)//2
-            top -= (turned.height-mark.height)//2
-            if reference_motion:
-                drift = .52*drift + bounded_normal(rng, .78, 1.65)
-                top += round(drift*SCALE)
-            else:
+                turned = mark.rotate(direction, resample=Image.Resampling.BICUBIC, expand=True)
+                left -= (turned.width-mark.width)//2
+                top -= (turned.height-mark.height)//2
                 height_change = .65 if steady else 1.10
                 top += round(rng.uniform(-height_change, height_change)*SCALE)
-            mark = turned
+                mark = turned
         if vertical_offset is not None:
             top += vertical_offset(source, glyph_size)
         bounds = mark.getbbox()
-        if spacing and previous_han and bounds:
+        if reference_motion and bounds and source in COMPACT_MARKS:
+            # Write the mark near the ink beside it instead of reserving a full-width cell.
+            if source in CLOSE_MARKS and previous_ink_edge is not None:
+                left = previous_ink_edge+round(size*.056)
+            else:
+                left = round(advance+size*(.025 if source in CLOSE_MARKS else .055))
+            mark = mark.crop(bounds)
+            layers.append((mark, left, top+bounds[1]))
+            previous_ink_edge = left+mark.width
+            advance = previous_ink_edge+size*(.18 if source in CLAUSE_MARKS else .088)+tracking
+            previous_han = None
+            continue
+        if (spacing or reference_motion) and previous_han and bounds:
             previous, previous_right, previous_height = previous_han
             if chinese:
                 current_height = bounds[3]-bounds[1]
-                low, typical, high = spacing['typical_ratios']
-                ratio = spacing['pair_ratios'].get(previous+source)
+                ratio = pair_ratios.get(previous+source)
                 if ratio is None:
-                    ratio = rng.triangular(low, high, typical)
+                    ratio = (min(high, max(low, typical+.047*rhythm+bounded_normal(rng, .018, .04)))
+                             if reference_motion else rng.triangular(low, high, typical))
                 gap = ratio*(previous_height+current_height)/2
                 if reference_motion:
-                    gap += (1.9*rhythm + bounded_normal(rng, .92, 2.15))*SCALE
+                    gap += size*(.037 if new_word else -.030)
+                    if previous+source in pair_ratios:
+                        gap = (gap+ratio*(previous_height+current_height)/2)/2
                 gap = max(.75*SCALE, gap+tracking) if tracking else max(1.4*SCALE, gap)
                 adjusted = round(previous_right+gap-bounds[0])
                 advance += adjusted-left
@@ -137,6 +150,7 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
         advance += face.getlength(glyph)+tracking
         if chinese:
             advance += rng.uniform(-.95, 1.05)*SCALE
+        previous_ink_edge = left+bounds[2] if bounds else None
         previous_han = (source, left+bounds[2], bounds[3]-bounds[1]) if chinese and bounds else None
 
     left = min(x for _, x, _ in layers)

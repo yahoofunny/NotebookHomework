@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from dataclasses import dataclass, fields
-from itertools import islice
+from itertools import accumulate, islice
 import json
 from pathlib import Path
 import random
@@ -14,7 +14,8 @@ import numpy as np
 from PIL import Image, ImageFilter
 from fontTools.ttLib import TTFont
 
-from notebook_layout import PreviewSheet, is_han, natural_text_tile
+from notebook_layout import CLAUSE_MARKS, PreviewSheet, is_han, natural_text_tile
+from notebook_words import han_word_starts
 import notebook_math
 
 
@@ -152,7 +153,7 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
                 raise ValueError(f'第 {number} 行的公式缺少配对的 $。')
             present = fragment.strip()
             if not present:
-                advance += round(size*.16)
+                advance += round(size*.115)
                 continue
             missing = sorted({char for char in present if ord(char) not in supported})
             if missing:
@@ -161,13 +162,15 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
             tile, left, top = natural_text_tile(present, alternate, size, font, rng, spacing,
                                               reference_motion=True, vertical_offset=vertical_offset,
                                               tracking=size*settings.letter_spacing)
-            if fragment[0].isspace():
-                advance += round(size*.12)
+            if fragment[0].isspace() and present[0] not in CLOSING:
+                advance += round(size*.060)
         x = advance + left
         layers.append((tile, x, top))
-        gap = .08 if fragment[0] in '，。；、' else .055
-        if index % 2 == 0 and fragment[-1].isspace():
-            gap += .08
+        gap = .025
+        if index % 2 == 0:
+            gap = .13 if present[-1] in CLAUSE_MARKS else .046
+            if fragment[-1].isspace():
+                gap += .028
         advance = x + tile.width + round(size*gap)
     if not layers:
         raise ValueError(f'第 {number} 行没有可写入的内容。')
@@ -259,6 +262,12 @@ def wrap_draft(draft, width, chooser, compose):
     body = draft.text[2:] if heading else draft.text
     parts = equation_parts(display[1]) if display else TEXT_TOKEN.findall(body)
 
+    def word_ends():
+        starts = han_word_starts(''.join(parts))
+        return {index for index, offset in enumerate(accumulate(map(len, parts)), 1) if offset in starts}
+
+    preferred_words = set() if display else word_ends()
+
     def candidate(first, stop):
         raw = ''.join(parts[first:stop]).strip()
         if not raw:
@@ -299,10 +308,13 @@ def wrap_draft(draft, width, chooser, compose):
                 if 0 < letters < 3:
                     preferred = max(first+1, stop-(3-letters))
             elif not heading and stop+5 < len(parts):
-                for ending in range(stop, max(first+1, stop-4), -1):
+                nearby = range(stop, max(first+1, stop-4), -1)
+                for ending in nearby:
                     if parts[ending-1] in ('，', '。', '！', '？', '；'):
                         preferred = ending
                         break
+                else:
+                    preferred = next((ending for ending in nearby if ending in preferred_words), stop)
             while preferred > first:
                 head = ''.join(parts[first:preferred]).rstrip()
                 tail = ''.join(parts[preferred:preferred+5]).lstrip()
@@ -321,6 +333,7 @@ def wrap_draft(draft, width, chooser, compose):
                 fragments = list(token) if not display and '$' not in token else []
             if len(fragments) > 1:
                 parts[first:first+1] = fragments
+                preferred_words = word_ends()
                 continue
             message = ('有一段公式无法在可写宽度内排开，可降低字号或在运算符处拆开。'
                        if display or inline else '有一段文字无法在可写宽度内排开。')
@@ -339,7 +352,7 @@ def position_on_paper(sheet, guides, width, x, baseline, top, tilt):
     upper, lower = sheet.rules[guide][region], sheet.rules[guide+1][region]
     warped = upper + fraction*(lower-upper)
     drift = np.linspace(0, tilt, width)
-    return baseline + .88*(warped-baseline) + top + drift
+    return baseline + .76*(warped-baseline) + top + drift
 
 
 def guide_costs(sheet, guides, line, x, desired, candidates, tilt):
