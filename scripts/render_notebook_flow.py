@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 from fontTools.ttLib import TTFont
 
-from notebook_layout import PreviewSheet, natural_text_tile
+from notebook_layout import PreviewSheet, is_han, natural_text_tile
 import notebook_math
 
 
@@ -94,8 +94,12 @@ class GlyphAlternates:
 
     def __call__(self, char):
         options = self.records.get(char, {}).get('alternates', [])
-        index = self.counts[char] % (len(options)+1)
+        round_number, index = divmod(self.counts[char], len(options)+1)
         self.counts[char] += 1
+        if options and is_han(char):
+            shapes = [char, *options]
+            random.Random(f'pen shape/{char}/{round_number}').shuffle(shapes)
+            return shapes[index]
         return options[index-1] if index else char
 
     def clone(self):
@@ -190,7 +194,7 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
     elif heading or SUBQUESTION.match(source):
         indent = rng.uniform(-4, 4)
     else:
-        indent = rng.uniform(-3, 19)
+        indent = rng.uniform(3, 34) if paragraph else rng.uniform(-8, 24)
     return WritingLine(ink, top/SUPERSAMPLE, kind, indent, equal, continues, paragraph)
 
 
@@ -294,6 +298,11 @@ def wrap_draft(draft, width, chooser, compose):
                 letters = sum(char.isalnum() for part in remaining for char in part)
                 if 0 < letters < 3:
                     preferred = max(first+1, stop-(3-letters))
+            elif not heading and stop+5 < len(parts):
+                for ending in range(stop, max(first+1, stop-4), -1):
+                    if parts[ending-1] in ('，', '。', '！', '？', '；'):
+                        preferred = ending
+                        break
             while preferred > first:
                 head = ''.join(parts[first:preferred]).rstrip()
                 tail = ''.join(parts[preferred:preferred+5]).lstrip()
@@ -411,7 +420,7 @@ def writing_plans(lines, margin, right, guides, settings, *, page_number):
                 pace += 13
             clearance = max(52, last.top+last.ink.height-line.top+7)
             preferred += max(pace*settings.line_scale+rng.uniform(-7, 8), clearance+3)
-        tilt = rng.uniform(-4, 5)
+        tilt = rng.uniform(-6.5, 8.5)
         plans.append((line, x, preferred, clearance, tilt))
         last = line
         last_equal = x+line.equal if line.kind == 'display' and line.equal is not None else None
@@ -436,7 +445,7 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
         geometry = notebook_geometry()
     paper, rules = geometry
     margin = round(paper.width*.112)
-    right = round(paper.width*.91)
+    right = round(paper.width*.887)
     guides = np.array([rule[margin] for rule in rules])
     output.parent.mkdir(parents=True, exist_ok=True)
     chooser = GlyphAlternates(records)

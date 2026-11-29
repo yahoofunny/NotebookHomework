@@ -15,6 +15,8 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageDraw, ImageTk
 from markdown_source import FORMATS, to_notebook_source
+from notebook_panels import PaneSplit, SASH_WIDTH
+from notebook_preview import LargePreview, ZOOMS, page_photo
 from result_store import INVALID_CHARACTERS, folder_name, png_export_stem, publish_image, publish_named_pages
 
 
@@ -45,6 +47,7 @@ PICK_OUTPUT = '每次选择文件夹'
 UNTITLED = '未命名原稿'
 SOURCE_FILTERS = [('作业原稿（TXT / Markdown / MDX）', tuple('*'+suffix for suffix in FORMATS)),
                   ('所有文件', '*.*')]
+LAYOUT_DEFAULTS = {'projects': 214, 'editor': 196, 'inspector': 258}
 
 
 @dataclass(frozen=True)
@@ -182,6 +185,8 @@ class NotebookWindow:
         self.keep_preview = None
         self.comparison = None
         self.photos = []
+        self.preview_items = {}
+        self.large_preview = None
         self.view_mode = 'single'
         self.completed_view = None
         self.busy = False
@@ -204,6 +209,11 @@ class NotebookWindow:
         self.export_suggestion = '手写作业'
         self.export_name = tk.StringVar(value=self.export_suggestion)
         self.document_size = tk.StringVar(value='0 字')
+        layout = self.preferences.get('layout')
+        if not isinstance(layout, dict):
+            layout = {}
+        self.layout = {key: size if type(size := layout.get(key)) is int and size > 0 else default
+                       for key, default in LAYOUT_DEFAULTS.items()}
         for key in ('font', 'paper'):
             saved = stored_path(self.preferences.get(key))
             if saved and saved.is_file():
@@ -228,6 +238,7 @@ class NotebookWindow:
         style.configure('Side.TFrame', background=SIDEBAR)
         style.configure('Side.TLabel', background=SIDEBAR, foreground=MUTED)
         style.configure('TSeparator', background=RULE)
+        style.configure('Sash', sashthickness=SASH_WIDTH, sashpad=0, background=RULE, borderwidth=0)
         style.configure('TButton', padding=(9, 5), width=0, borderwidth=1, background=PANEL,
                         bordercolor=RULE, lightcolor=PANEL, darkcolor=PANEL)
         style.map('TButton', background=[('active', SIDEBAR)], foreground=[('disabled', '#7b857c')])
@@ -251,26 +262,23 @@ class NotebookWindow:
         self.inspector_button.pack(side='right')
         ttk.Separator(self.root).pack(fill='x')
 
-        workspace = tk.Frame(self.root, background=RULE)
+        self.workspace = workspace = PaneSplit(self.root, 'horizontal', (148, 450, 234))
         workspace.pack(fill='both', expand=True)
-        workspace.columnconfigure(1, weight=1, minsize=460)
-        workspace.rowconfigure(0, weight=1)
-        project_pane = ttk.Frame(workspace, padding=(12, 13), width=210, style='Side.TFrame')
-        project_pane.grid(row=0, column=0, sticky='nsew')
+        self.project_pane = project_pane = ttk.Frame(workspace, padding=(12, 13), style='Side.TFrame')
+        workspace.add(project_pane, weight=0)
         self.build_projects(project_pane)
 
-        central = ttk.Panedwindow(workspace, orient='vertical')
-        central.grid(row=0, column=1, sticky='nsew', padx=1)
-        editor = ttk.Frame(central, padding=(14, 9))
+        self.central = central = PaneSplit(workspace, 'vertical', (106, 150))
+        workspace.add(central, weight=1)
+        self.editor = editor = ttk.Frame(central, padding=(14, 9))
         viewer = ttk.Frame(central, padding=(12, 8))
         central.add(editor, weight=0)
         central.add(viewer, weight=1)
         self.build_editor(editor)
         self.build_viewer(viewer)
-        self.root.after_idle(lambda: central.sashpos(0, 196))
 
-        self.inspector = ttk.Frame(workspace, padding=(14, 13), width=258)
-        self.inspector.grid(row=0, column=2, sticky='nsew')
+        self.inspector = ttk.Frame(workspace, padding=(14, 13))
+        workspace.add(self.inspector, weight=0)
         self.build_inspector(self.inspector)
 
         dock = ttk.Frame(self.root, padding=(13, 9))
@@ -292,6 +300,8 @@ class NotebookWindow:
         self.root.bind('<Control-o>', lambda _event: self.keyboard(self.open_text))
         self.root.bind('<Control-Return>', lambda _event: self.keyboard(lambda: self.start(True)))
         self.root.bind('<Control-Shift-S>', lambda _event: self.keyboard(lambda: self.start(False)))
+        self.workspace.restore_once(self.layout['projects'], self.layout['inspector'])
+        self.central.restore_once(self.layout['editor'])
         self.draw_preview()
 
     def keyboard(self, action):
@@ -319,6 +329,7 @@ class NotebookWindow:
         self.project_list.bind('<<ListboxSelect>>', self.select_project)
         self.project_path_label = ttk.Label(parent, text='尚未导入项目', style='Side.TLabel', wraplength=181)
         self.project_path_label.pack(fill='x', pady=(7, 8))
+        parent.bind('<Configure>', lambda event: self.project_path_label.configure(wraplength=max(80, event.width-24)))
         self.forget_button = ttk.Button(parent, text='移出列表', command=self.forget_project, state='disabled')
         self.forget_button.pack(anchor='w')
         ttk.Separator(parent).pack(fill='x', pady=12)
@@ -433,7 +444,7 @@ class NotebookWindow:
         self.next_page.pack(side='right')
         self.previous_page = ttk.Button(nav, text='上一页', command=lambda: self.turn(-1), state='disabled')
         self.previous_page.pack(side='right', padx=4)
-        self.zoom = ttk.Combobox(nav, state='readonly', values=('适合窗口', '50%', '75%', '100%'), width=8)
+        self.zoom = ttk.Combobox(nav, state='readonly', values=ZOOMS, width=8)
         self.zoom.current(0)
         self.zoom.pack(side='right', padx=4)
         self.zoom.bind('<<ComboboxSelected>>', self.refresh_view)
@@ -444,7 +455,8 @@ class NotebookWindow:
         stage.pack(fill='both', expand=True)
         stage.columnconfigure(0, weight=1)
         stage.rowconfigure(0, weight=1)
-        self.preview_area = tk.Canvas(stage, background=STAGE, highlightthickness=0, width=420, height=200)
+        self.preview_area = tk.Canvas(stage, background=STAGE, highlightthickness=0, width=420, height=200,
+                                      takefocus=True)
         self.preview_area.grid(row=0, column=0, sticky='nsew')
         self.scroll_y = ttk.Scrollbar(stage, orient='vertical', command=self.preview_area.yview)
         self.scroll_x = ttk.Scrollbar(stage, orient='horizontal', command=self.preview_area.xview)
@@ -452,13 +464,35 @@ class NotebookWindow:
         self.preview_area.bind('<Configure>', self.schedule_redraw)
         self.preview_area.bind('<MouseWheel>', lambda e: self.preview_area.yview_scroll(-int(e.delta/120)*3, 'units'))
         self.preview_area.bind('<Shift-MouseWheel>', lambda e: self.preview_area.xview_scroll(-int(e.delta/120)*3, 'units'))
+        self.preview_area.bind('<Double-Button-1>', self.open_large_preview)
+        self.preview_area.bind('<Return>', lambda _event: self.open_large_preview())
+
+    def open_large_preview(self, event=None):
+        if not self.pages:
+            return
+        paths, index = self.pages, self.page_index
+        if event is not None:
+            canvas = self.preview_area
+            x, y = canvas.canvasx(event.x), canvas.canvasy(event.y)
+            for item in canvas.find_overlapping(x, y, x+1, y+1):
+                if self.preview_items.get(item) == self.comparison and self.comparison is not None:
+                    paths, index = [self.comparison], 0
+                    break
+        if self.large_preview is None or not self.large_preview.window.winfo_exists():
+            self.large_preview = LargePreview(self.root, STAGE)
+        self.large_preview.show(paths, index)
+        return 'break'
 
     def toggle_inspector(self):
-        if self.inspector.winfo_ismapped():
-            self.inspector.grid_remove()
+        if str(self.inspector) in self.workspace.panes():
+            self.layout['inspector'] = self.inspector.winfo_width()
+            self.workspace.forget(self.inspector)
             self.inspector_button.configure(text='排版设置')
         else:
-            self.inspector.grid()
+            projects = self.project_pane.winfo_width()
+            self.workspace.add(self.inspector, weight=0)
+            self.root.after_idle(lambda: self.workspace.set_sizes(projects, self.layout['inspector'])
+                                 if str(self.inspector) in self.workspace.panes() else None)
             self.inspector_button.configure(text='收起设置')
 
     def toggle_preview(self):
@@ -720,6 +754,7 @@ class NotebookWindow:
         canvas = self.preview_area
         canvas.delete('all')
         self.photos = []
+        self.preview_items.clear()
         count = len(self.pages)
         self.previous_page.configure(state='normal' if self.page_index else 'disabled')
         self.next_page.configure(state='normal' if self.page_index+1 < count else 'disabled')
@@ -750,15 +785,10 @@ class NotebookWindow:
         max_width = max(60, (width-36)//len(items)-10)
         max_height = max(60, height-(61 if comparing else 40))
         scale = self.zoom.get()
-        for label, path in items:
+        for _, path in items:
             try:
                 with Image.open(path) as page:
-                    if scale == '适合窗口':
-                        page.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
-                    else:
-                        ratio = int(scale.rstrip('%'))/100
-                        page = page.resize((round(page.width*ratio), round(page.height*ratio)), Image.Resampling.LANCZOS)
-                    self.photos.append(ImageTk.PhotoImage(page))
+                    self.photos.append(page_photo(page, scale, (max_width, max_height), canvas))
             except OSError:
                 canvas.create_text(width/2, height/2, text='预览图片已移走，请重新预览。', fill=MUTED)
                 return
@@ -769,18 +799,23 @@ class NotebookWindow:
         scroll_height = max(height, images_height+(61 if comparing else 40))
         x = (scroll_width-images_width)/2
         y = (scroll_height-images_height)/2+(12 if comparing else 0)
-        for (label, _), picture in zip(items, self.photos, strict=True):
+        for (label, path), picture in zip(items, self.photos, strict=True):
             if label:
                 canvas.create_text(x+picture.width()/2, y-10, anchor='s', text=label, fill=MUTED,
                                    font=('Microsoft YaHei UI', 9))
             canvas.create_rectangle(x+3, y+4, x+picture.width()+3, y+picture.height()+4,
                                     fill='#cbd0c4', width=0)
-            canvas.create_image(x, y, image=picture, anchor='nw')
+            item = canvas.create_image(x, y, image=picture, anchor='nw')
+            self.preview_items[item] = path
             x += picture.width()+gap
         canvas.configure(scrollregion=(0, 0, scroll_width, scroll_height))
 
     def save_preferences(self):
         try:
+            for name, pane in (('projects', self.project_pane), ('editor', self.editor), ('inspector', self.inspector)):
+                size = pane.winfo_height() if name == 'editor' else pane.winfo_width()
+                if pane.winfo_ismapped() and size > 1:
+                    self.layout[name] = size
             PREFS.parent.mkdir(parents=True, exist_ok=True)
             data = {'font': str(self.materials.font) if self.materials.font != self.defaults.font else '',
                     'paper': str(self.materials.paper) if self.materials.paper else 'built-in',
@@ -788,7 +823,7 @@ class NotebookWindow:
                     'projects': [str(project) for project in self.projects],
                     'active_project': str(self.project) if self.project else '',
                     'output_project': str(self.output_project) if self.output_project else '',
-                    'controls': {key: value.get() for key, value in self.controls.items()}}
+                    'controls': {key: value.get() for key, value in self.controls.items()}, 'layout': self.layout}
             temporary = PREFS.with_suffix('.tmp')
             temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
             temporary.replace(PREFS)

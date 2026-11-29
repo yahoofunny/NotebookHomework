@@ -58,6 +58,7 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
     advance = 0.0
     previous_han = None
     drift = 0.0
+    rhythm = 0.0
     for index, (source, glyph) in enumerate(zip(original, varied, strict=True)):
         if source.isspace():
             gap = face.getlength(glyph)
@@ -68,20 +69,35 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                     gap = min(gap, size*.16)
             advance += gap
             previous_han = None
+            rhythm *= .38
             continue
         chinese = is_han(source)
         glyph_size = size
         if chinese:
             if reference_motion:
-                variation = bounded_normal(rng, .062, .12)
+                rhythm = .72*rhythm+bounded_normal(rng, .47, .85)
+                variation = .018 + .024*rhythm + bounded_normal(rng, .048, .10)
                 glyph_size = round(size*(1+variation))
             else:
                 glyph_size = round(size*rng.uniform(.962, 1.038))
+        else:
+            rhythm *= .48
         mark, bearing, top = text_tile(glyph, glyph_size, font)
         left = round(advance)+bearing
         if chinese:
             if reference_motion:
-                direction = bounded_normal(rng, 1.2, 2.7)
+                direction = .92*rhythm + bounded_normal(rng, .94, 2.)
+                width = round(mark.width*(1.025+.062*rhythm+bounded_normal(rng, .030, .066)))
+                left -= (width-mark.width)//2
+                mark = mark.resize((width, mark.height), Image.Resampling.BICUBIC)
+                shear = .033*rhythm + bounded_normal(rng, .036, .078)
+                half_shift = shear*(mark.height-1)/2
+                extra = round(abs(half_shift))
+                if extra:
+                    mark = mark.transform((width+2*extra, mark.height), Image.Transform.AFFINE,
+                                          (1, -shear, half_shift-extra, 0, 1, 0), Image.Resampling.BICUBIC)
+                    left -= extra
+                mark = Image.blend(mark, mark.filter(ImageFilter.MaxFilter(3)), .24)
             else:
                 tilt = 1.1 if steady else 2.3
                 direction = rng.uniform(-tilt, tilt)
@@ -108,7 +124,7 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                     ratio = rng.triangular(low, high, typical)
                 gap = ratio*(previous_height+current_height)/2
                 if reference_motion:
-                    gap += bounded_normal(rng, 1.15, 2.45)*SCALE
+                    gap += (1.9*rhythm + bounded_normal(rng, .92, 2.15))*SCALE
                 gap = max(.75*SCALE, gap+tracking) if tracking else max(1.4*SCALE, gap)
                 adjusted = round(previous_right+gap-bounds[0])
                 advance += adjusted-left
