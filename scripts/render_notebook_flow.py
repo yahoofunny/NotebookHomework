@@ -46,13 +46,16 @@ class FlowSettings:
     line_scale: float = 1.
     drift_probability: float = .2
     drift_pixels: float = 3.
+    ink_width: float = 0.
+    photo_blur: float = 0.
 
     @classmethod
     def from_values(cls, values):
         if not isinstance(values, dict):
             raise ValueError('排版参数应为对象。')
         ranges = {'font_scale': (.8, 1.2), 'letter_spacing': (-.06, .1),
-                  'line_scale': (.82, 1.25), 'drift_probability': (0., 1.), 'drift_pixels': (0., 6.)}
+                  'line_scale': (.82, 1.25), 'drift_probability': (0., 1.), 'drift_pixels': (0., 6.),
+                  'ink_width': (-1., 3.), 'photo_blur': (0., 4.)}
         defaults = cls()
         parsed = {}
         for field in fields(defaults):
@@ -439,6 +442,35 @@ def writing_plans(lines, margin, right, guides, settings, *, page_number):
         last_equal = x+line.equal if line.kind == 'display' and line.equal is not None else None
     return plans
 
+def adjust_ink_width(mask, width):
+    """Expand or narrow the ink mask by a total stroke width in output pixels."""
+    if width == 0:
+        return mask
+    radius = abs(width)/2
+    whole = int(radius)
+    fraction = radius-whole
+    pixels = np.asarray(mask)
+    spread = cv2.dilate if width > 0 else cv2.erode
+
+    def adjusted(step):
+        diameter = 2*step+1
+        element = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
+        return spread(pixels, element)
+
+    base = adjusted(whole) if whole else pixels
+    if fraction:
+        base = cv2.addWeighted(base, 1-fraction, adjusted(whole+1), fraction, 0)
+    return Image.fromarray(base)
+
+
+def finish_page(paper, mask, settings):
+    ink = adjust_ink_width(mask, settings.ink_width).filter(ImageFilter.GaussianBlur(.23))
+    rendered = Image.composite(Image.new('RGB', paper.size, PEN), paper, ink)
+    if settings.photo_blur:
+        rendered = rendered.filter(ImageFilter.GaussianBlur(settings.photo_blur))
+    return rendered
+
+
 def render_pages(source, output, font, records_path, example, *, settings=FlowSettings(),
                  glyph_drift=True, first_page_only=False, geometry=None, spacing=None):
     """Render pages to the requested PNG and numbered sibling PNGs."""
@@ -499,8 +531,7 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
                 top = position_on_paper(sheet, guides, line.ink.width, x, baseline, line.top, tilt)
                 sheet.put(line.ink, x, top)
                 positions.append((draft.number, line.kind, round(baseline, 1), x, line.ink.height))
-            ink = sheet.mask.filter(ImageFilter.GaussianBlur(.23))
-            rendered = Image.composite(Image.new('RGB', paper.size, PEN), paper, ink)
+            rendered = finish_page(paper, sheet.mask, settings)
             path = output if number == 1 else output.with_name(f'{output.stem}_{number:02d}{output.suffix}')
             rendered.save(path)
             pages.append(RenderedPage(path, positions))

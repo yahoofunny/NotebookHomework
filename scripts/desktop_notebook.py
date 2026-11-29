@@ -33,6 +33,8 @@ CONTROLS = (
     ('line_scale', '行距', 82, 125, 100, 100, '%', 1),
     ('drift_probability', '单字起伏', 0, 100, 20, 100, '%', 1),
     ('drift_pixels', '起伏幅度', 0, 6, 3, 1, ' 像素', .5),
+    ('ink_width', '墨水粗细', -1, 3, 0, 1, '像素', .25),
+    ('photo_blur', '照片模糊', 0, 4, 0, 1, '像素', .1),
 )
 BACKGROUND = '#eeefea'
 PANEL = '#fcfcf8'
@@ -277,7 +279,7 @@ class NotebookWindow:
         self.build_editor(editor)
         self.build_viewer(viewer)
 
-        self.inspector = ttk.Frame(workspace, padding=(14, 13))
+        self.inspector = ttk.Frame(workspace, padding=(14, 10))
         workspace.add(self.inspector, weight=0)
         self.build_inspector(self.inspector)
 
@@ -372,24 +374,24 @@ class NotebookWindow:
 
     def build_inspector(self, parent):
         ttk.Label(parent, text='排版设置', style='Heading.TLabel').pack(anchor='w')
-        ttk.Separator(parent).pack(fill='x', pady=8)
+        ttk.Separator(parent).pack(fill='x', pady=6)
         saved_controls = self.preferences.get('controls', {})
         if not isinstance(saved_controls, dict):
             saved_controls = {}
-        for name, controls in (('版式', CONTROLS[:3]), ('笔迹', CONTROLS[3:])):
+        for name, controls in (('版式', CONTROLS[:3]), ('笔迹与照片', CONTROLS[3:])):
             settings = ttk.Frame(parent)
-            settings.pack(fill='x', pady=(0, 7))
-            ttk.Label(settings, text=name, style='Muted.TLabel').pack(anchor='w', pady=(0, 4))
+            settings.pack(fill='x', pady=(0, 5))
+            ttk.Label(settings, text=name, style='Muted.TLabel').pack(anchor='w', pady=(0, 2))
             for control in controls:
                 self.build_slider(settings, control, saved_controls)
         ttk.Button(parent, text='恢复默认', command=self.reset).pack(anchor='w', pady=(0, 7))
         ttk.Separator(parent).pack(fill='x', pady=(3, 8))
         ttk.Label(parent, text='素材', style='Heading.TLabel').pack(anchor='w')
         self.current_font_label = ttk.Label(parent, style='Muted.TLabel', width=23)
-        self.current_font_label.pack(anchor='w', pady=(5, 3))
+        self.current_font_label.pack(anchor='w', pady=(4, 3))
         ttk.Button(parent, text='选择字体', command=lambda: self.choose_material('font')).pack(anchor='w')
         self.current_paper_label = ttk.Label(parent, style='Muted.TLabel', width=23)
-        self.current_paper_label.pack(anchor='w', pady=(7, 3))
+        self.current_paper_label.pack(anchor='w', pady=(6, 3))
         paper = ttk.Frame(parent)
         paper.pack(fill='x')
         ttk.Button(paper, text='选择背景', command=lambda: self.choose_material('paper')).pack(side='left')
@@ -399,7 +401,7 @@ class NotebookWindow:
     def build_slider(self, settings, control, saved_controls):
         key, label, low, high, initial, _, unit, step = control
         row = ttk.Frame(settings)
-        row.pack(fill='x', pady=2)
+        row.pack(fill='x', pady=1)
         ttk.Label(row, text=label, width=9).pack(side='left')
         value = tk.DoubleVar(value=initial)
         field = tk.StringVar()
@@ -850,6 +852,8 @@ def main():
     parser.add_argument('--render', type=Path, help='直接排版 TXT、Markdown 或 MDX 原稿')
     parser.add_argument('--output', type=Path, help='PNG 导出文件夹')
     parser.add_argument('--name', help='导出的 PNG 名称，多页使用同一名称加页码')
+    parser.add_argument('--ink-width', type=float, default=0, help='笔画粗细增减，单位为像素')
+    parser.add_argument('--photo-blur', type=float, default=0, help='整张照片模糊程度，单位为像素')
     parser.add_argument('--portable', action='store_true', help='使用打包的字体和默认横格')
     args = parser.parse_args()
     if args.render:
@@ -859,7 +863,8 @@ def main():
         try:
             text = read_source(args.render)
             export_name = args.name or suggested_export_name(text, args.render.name)
-            render_document(text, args.output, default_materials(portable=args.portable), {},
+            effects = {'ink_width': args.ink_width, 'photo_blur': args.photo_blur}
+            render_document(text, args.output, default_materials(portable=args.portable), effects,
                             preview=False, export_name=export_name)
         except Exception as exc:
             (args.output/'排版错误.txt').write_text(str(exc), encoding='utf-8')
