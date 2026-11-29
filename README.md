@@ -1,0 +1,30 @@
+# 作业本排版 / NotebookHomework
+
+本地 Windows 排版工具。将 TXT 正文和 LaTeX 公式渲染到作业本背景，自动换行、分页并导出 PNG。
+
+## 使用
+
+在 GitHub Releases 下载 `NotebookHomework.exe`，双击打开。可以打开 TXT，直接粘贴正文，或者载入示例。正文用 `$...$` 插入公式，公式也可以单独占一行。用 `\newpage` 可以明确另起一页。
+
+窗口里可以调字号、额外字距、行距、单字起伏概率和幅度。点两次「预览第一页」可比较同一份原稿在两组参数下的效果。点「导出全部 PNG」后选择保存文件夹，已有同名图片会保留并给新图片编号。
+
+程序自带小赖字体和默认横格，也可以选择本地 TTF 或 OTF 字体及空白作业本照片。已有「作业本细笔 日常全量」的本地项目目录可以继续使用相应的字库和原纸。个人字体、照片和作业原稿只放在自己的电脑上。
+
+## 命令行
+
+```powershell
+.\NotebookHomework.exe --render .\原稿.txt --output .\结果
+```
+
+可以加 `--portable`，使用内置字体和默认横格。排版失败时会在指定结果目录写入 `排版错误.txt`。
+
+## 从源码构建
+
+用 Windows x64 的 Python 安装 `requirements-desktop.txt` 中的依赖。在 [小赖字体发布页](https://github.com/lxgw/kose-font/releases) 下载 `Xiaolai-Regular.ttf`，放到 `desktop_assets` 目录，然后运行以下命令。成品位于 `dist` 目录。
+
+```powershell
+python -m pip install -r requirements-desktop.txt
+pwsh -File .\build_desktop.ps1
+```
+
+内置小赖字体采用 SIL Open Font License 1.1。许可文本随源码和 EXE 提供。[字体许可](desktop_assets/Xiaolai-OFL.txt)

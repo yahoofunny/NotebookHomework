@@ -1,0 +1,501 @@
+"""Write a UTF-8 page on the notebook photo with continuous vertical spacing."""
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass, fields
+from itertools import islice
+import json
+from pathlib import Path
+import random
+import re
+
+import cv2
+import numpy as np
+from PIL import Image, ImageFilter
+from fontTools.ttLib import TTFont
+
+from notebook_layout import PreviewSheet, natural_text_tile
+import notebook_math
+
+
+SUPERSAMPLE = 3
+OUTPUT = Path(__file__).resolve().parents[1]/'字库验收'/'按样张全量版'
+EVERYDAY_OUTPUT = OUTPUT/'日常笔迹版'
+EVERYDAY_STEM = 'NotebookPen-Example-Everyday-Regular'
+STEM = 'NotebookPen-Example-Complete-Regular'
+PEN = (69, 61, 54)
+FORMULA = re.compile(r'\$([^$]+)\$')
+SUBQUESTION = re.compile(r'^[（(][0-9]+[)）]')
+TEXT_TOKEN = re.compile(r'\$[^$]+\$|[A-Za-z0-9_]+(?:[.\-][A-Za-z0-9_]+)*|[^\S\n]+|.')
+BREAK_PAGE = re.compile(r'<!--\s*pagebreak\s*-->|\\newpage\b|\f')
+OPENING = '（([《〈【「『“‘'
+CLOSING = '，。；、！？：,.!?;:）)]》〉】」』”’％%…'
+EQUATION_BREAK = re.compile(r'\\(?:pm|mp|leq|geq|approx|neq)(?![A-Za-z])|[=+−-]')
+
+
+@dataclass(frozen=True)
+class FlowSettings:
+    font_scale: float = 1.
+    letter_spacing: float = 0.
+    line_scale: float = 1.
+    drift_probability: float = .2
+    drift_pixels: float = 3.
+
+    @classmethod
+    def from_values(cls, values):
+        if not isinstance(values, dict):
+            raise ValueError('排版参数应为对象。')
+        ranges = {'font_scale': (.8, 1.2), 'letter_spacing': (-.06, .1),
+                  'line_scale': (.82, 1.25), 'drift_probability': (0., 1.), 'drift_pixels': (0., 6.)}
+        defaults = cls()
+        parsed = {}
+        for field in fields(defaults):
+            value = values.get(field.name, getattr(defaults, field.name))
+            low, high = ranges[field.name]
+            if type(value) not in (float, int) or not low <= value <= high:
+                raise ValueError(f'排版参数 {field.name} 需在 {low:g} 到 {high:g} 之间。')
+            parsed[field.name] = value
+        return cls(**parsed)
+
+
+@dataclass
+class WritingLine:
+    ink: Image.Image
+    top: float
+    kind: str
+    indent: float
+    equal: float | None
+    continues: bool
+    starts_paragraph: bool
+
+
+@dataclass(frozen=True)
+class Draft:
+    text: str
+    number: int
+    paragraph: bool
+
+
+@dataclass
+class RenderedPage:
+    file: Path
+    positions: list
+
+
+class GlyphAlternates:
+    def __init__(self, records):
+        self.records = records
+        self.counts = Counter()
+
+    def __call__(self, char):
+        options = self.records.get(char, {}).get('alternates', [])
+        index = self.counts[char] % (len(options)+1)
+        self.counts[char] += 1
+        return options[index-1] if index else char
+
+    def clone(self):
+        duplicate = GlyphAlternates(self.records)
+        duplicate.counts = self.counts.copy()
+        return duplicate
+
+
+def glyph_vertical_offsets(seed, probability=.2, pixels=3.):
+    rng = random.Random(seed)
+
+    def shift(char, size):
+        if not char.isalnum():
+            return 0
+        active = rng.random() < probability
+        direction = -1 if rng.random() < .5 else 1
+        strength = rng.uniform(.020, .042)
+        return direction*round(size*strength*pixels/3) if active else 0
+
+    return shift
+
+
+def compose_line(source, number, font, spacing, parser, choose, supported, *, paragraph,
+                 vertical_offset=None, settings=FlowSettings()):
+    heading = source.startswith('# ')
+    if heading:
+        source = source[2:]
+    display = FORMULA.fullmatch(source)
+    kind = 'heading' if heading else 'display' if display else 'body'
+    continues = bool(display and EQUATION_BREAK.match(display[1].lstrip()))
+    rng = random.Random(f'flow/{number}/{source}')
+    base_size = {'heading': 63, 'body': 59, 'display': 68}[kind]
+    size = round((base_size + rng.randrange(-2, 3))*settings.font_scale*SUPERSAMPLE)
+    equal = None
+    layers = []
+    advance = 0
+    for index, fragment in enumerate(FORMULA.split(source)):
+        if not fragment:
+            continue
+        if index % 2:
+            math_size = size if display else round(size*1.02)
+            tile, top, math_equal = notebook_math.math_tile(
+                fragment, parser, size=math_size, font_path=font, choose=choose, with_placement=True,
+                vertical_offset=vertical_offset)
+            if display and math_equal is not None:
+                equal = advance + math_equal
+            left = 0
+        else:
+            if '$' in fragment:
+                raise ValueError(f'第 {number} 行的公式缺少配对的 $。')
+            present = fragment.strip()
+            if not present:
+                advance += round(size*.16)
+                continue
+            missing = sorted({char for char in present if ord(char) not in supported})
+            if missing:
+                raise ValueError(f'第 {number} 行的字库缺字 {"".join(missing)}')
+            alternate = ''.join(map(choose, present))
+            tile, left, top = natural_text_tile(present, alternate, size, font, rng, spacing,
+                                              reference_motion=True, vertical_offset=vertical_offset,
+                                              tracking=size*settings.letter_spacing)
+            if fragment[0].isspace():
+                advance += round(size*.12)
+        x = advance + left
+        layers.append((tile, x, top))
+        gap = .08 if fragment[0] in '，。；、' else .055
+        if index % 2 == 0 and fragment[-1].isspace():
+            gap += .08
+        advance = x + tile.width + round(size*gap)
+    if not layers:
+        raise ValueError(f'第 {number} 行没有可写入的内容。')
+
+    left = min(x for _, x, _ in layers)
+    right = max(x + tile.width for tile, x, _ in layers)
+    top = min(y for _, _, y in layers)
+    bottom = max(y + tile.height for tile, _, y in layers)
+    ink = Image.new('L', (right-left, bottom-top))
+    for tile, x, y in layers:
+        notebook_math.max_paste(ink, tile, (x-left, y-top))
+    drawable = ink.getbbox()
+    if drawable is None:
+        raise ValueError(f'第 {number} 行没有可见笔画。')
+    ink = ink.crop(drawable)
+    top += drawable[1]
+    if equal is not None:
+        equal = (equal-left-drawable[0])/SUPERSAMPLE
+    elif continues:
+        equal = 0.
+    ink = ink.resize((round(ink.width/SUPERSAMPLE), round(ink.height/SUPERSAMPLE)), Image.Resampling.LANCZOS)
+    if kind == 'display':
+        indent = rng.uniform(64, 112)
+    elif heading or SUBQUESTION.match(source):
+        indent = rng.uniform(-4, 4)
+    else:
+        indent = rng.uniform(-3, 19)
+    return WritingLine(ink, top/SUPERSAMPLE, kind, indent, equal, continues, paragraph)
+
+
+def source_sections(text):
+    text = text.replace(r'\(', '$').replace(r'\)', '$')
+    for formula in (r'\\\[([\s\S]*?)\\\]', r'\$\$([\s\S]*?)\$\$'):
+        text = re.sub(formula, lambda match: '\n$'+match[1].strip().replace('\n', ' ')+'$\n', text)
+    sections = []
+    number = 0
+    for section in BREAK_PAGE.split(text):
+        drafts = []
+        paragraph = False
+        for raw in section.splitlines():
+            number += 1
+            if line := raw.strip():
+                drafts.append(Draft(line, number, paragraph))
+                paragraph = False
+            else:
+                paragraph = bool(drafts)
+        if drafts:
+            sections.append(drafts)
+    if not sections:
+        raise ValueError('书写文本为空。')
+    return sections
+
+
+def equation_parts(expression):
+    """Treat grouped terms and fraction arguments as indivisible at line breaks."""
+    depth = 0
+    edges = [0]
+    index = 0
+    while index < len(expression):
+        char = expression[index]
+        operator = EQUATION_BREAK.match(expression, index)
+        if operator:
+            if not depth and index and expression[:index].strip() and expression[index-1] not in '^_':
+                edges.append(index)
+            index = operator.end()
+            continue
+        if char == '\\' and index+1 < len(expression) and expression[index+1] in '{}[]':
+            index += 2
+            continue
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth = max(0, depth-1)
+        index += 1
+    edges.append(len(expression))
+    return [expression[left:right] for left, right in zip(edges, edges[1:])]
+
+
+def wrap_draft(draft, width, chooser, compose):
+    """Measure candidate lines with the actual font and commit only chosen glyphs."""
+    display = FORMULA.fullmatch(draft.text)
+    heading = draft.text.startswith('# ')
+    body = draft.text[2:] if heading else draft.text
+    parts = equation_parts(display[1]) if display else TEXT_TOKEN.findall(body)
+
+    def candidate(first, stop):
+        raw = ''.join(parts[first:stop]).strip()
+        if not raw:
+            return None
+        prefix = '# ' if heading and first == 0 else ''
+        text = f'${raw}$' if display else prefix+raw
+        row = Draft(text, draft.number, draft.paragraph and first == 0)
+        trial = chooser.clone()
+        ink = compose(row, trial)
+        if ink.ink.width+max(0, round(ink.indent)) <= width:
+            return row, ink, trial
+        return None
+
+    first = 0
+    while first < len(parts):
+        while first < len(parts) and parts[first].isspace():
+            first += 1
+        if first == len(parts):
+            break
+        initial = high = min(len(parts), first+56)
+        best = candidate(first, high)
+        stop = initial
+        if best is None:
+            low = first+1
+            while low < high:
+                middle = (low+high)//2
+                if candidate(first, middle) is None:
+                    high = middle
+                else:
+                    low = middle+1
+            stop = low-1
+        if not display:
+            remaining = parts[stop:]
+            if 0 < len(remaining) <= 5 and not any(part.startswith('$') for part in remaining):
+                letters = sum(char.isalnum() for part in remaining for char in part)
+                if 0 < letters < 3:
+                    stop = max(first+1, stop-(3-letters))
+            while stop > first:
+                head = ''.join(parts[first:stop]).rstrip()
+                tail = ''.join(parts[stop:min(len(parts), stop+5)]).lstrip()
+                if head and head[-1] not in OPENING and (not tail or tail[0] not in CLOSING):
+                    break
+                stop -= 1
+        if stop != initial:
+            best = candidate(first, stop) if stop > first else None
+        if best is None:
+            message = '有一段公式无法在可写宽度内排开，可降低字号或在运算符处拆开。' if display or parts[first].startswith('$') else '有一段文字无法在可写宽度内排开。'
+            raise ValueError(f'原稿第 {draft.number} 行{message}')
+        row, ink, trial = best
+        chooser.counts = trial.counts
+        yield row, ink
+        first = stop
+
+
+def position_on_paper(sheet, guides, width, x, baseline, top, tilt):
+    guide = int(np.searchsorted(guides, baseline, side='right')) - 1
+    guide = min(max(0, guide), len(guides)-2)
+    fraction = (baseline-guides[guide])/(guides[guide+1]-guides[guide])
+    region = slice(x, x+width)
+    upper, lower = sheet.rules[guide][region], sheet.rules[guide+1][region]
+    warped = upper + fraction*(lower-upper)
+    drift = np.linspace(0, tilt, width)
+    return baseline + .88*(warped-baseline) + top + drift
+
+
+def guide_costs(sheet, guides, line, x, desired, candidates, tilt):
+    """Prefer clear intersections while allowing superscripts and fractions across a rule."""
+    ink = np.asarray(line.ink, dtype=np.float32)/255
+    strokes = cv2.morphologyEx((ink > .43).astype(np.uint8), cv2.MORPH_OPEN,
+                               np.ones((1, 14), dtype=np.uint8))
+    distance = (np.arange(line.ink.height) + line.top + 29)/15
+    central_ink = 1 + 2.4*np.exp(-.5*distance**2)
+    weight = ink*(1+2.5*strokes)*central_ink[:, None]
+    columns = np.arange(line.ink.width)
+    local_rules = [rule[x:x+line.ink.width] for guide, rule in zip(guides, sheet.rules, strict=True)
+                   if candidates[0]+line.top-12 <= guide <= candidates[-1]+line.top+line.ink.height+12]
+
+    def cost(candidate):
+        top = position_on_paper(sheet, guides, line.ink.width, x, candidate, line.top, tilt)
+        overlap = 0.
+        for rule in local_rules:
+            center = np.rint(rule-top).astype(int)
+            for offset, strength in ((-2,.4), (-1,.75), (0,1.), (1,.75), (2,.4)):
+                rows = center+offset
+                visible = (0 <= rows) & (rows < line.ink.height)
+                overlap += float(weight[rows[visible], columns[visible]].sum())*strength
+        return overlap + 1.2*abs(candidate-desired)
+
+    return np.array([cost(candidate) for candidate in candidates])
+
+
+def choose_baselines(sheet, guides, plans):
+    """Plan the whole page so moving a formula cannot compress the next paragraph."""
+    previous = np.array([])
+    previous_cost = np.array([])
+    choices = []
+    for index, (line, x, preferred, clearance, tilt) in enumerate(plans):
+        radius = 10 if index == 0 else 34
+        candidates = preferred + np.arange(-radius, radius+1, 2)
+        candidates = candidates[candidates+line.top+line.ink.height <= guides[-1]+3]
+        if not len(candidates):
+            break
+        cost = guide_costs(sheet, guides, line, x, preferred, candidates, tilt)
+        if index:
+            allowed = candidates[:, None] - previous >= clearance
+            movement = np.where(allowed, previous_cost, np.inf)
+            parents = np.argmin(movement, axis=1)
+            cost += movement[np.arange(len(candidates)), parents]
+        else:
+            parents = np.zeros(len(candidates), dtype=int)
+        if not np.isfinite(cost).any():
+            break
+        choices.append((candidates, parents))
+        previous, previous_cost = candidates, cost
+    if not choices:
+        raise ValueError('当前公式或文字段的高度超过一页。')
+
+    selected = []
+    index = int(previous_cost.argmin())
+    for candidates, parents in reversed(choices):
+        selected.append(candidates[index])
+        index = parents[index]
+    return selected[::-1]
+
+
+def writing_plans(lines, margin, right, guides, settings, *, page_number):
+    preferred = guides[2]-20
+    last = None
+    last_equal = None
+    rng = random.Random('notebook writing rhythm' if page_number == 1 else f'notebook writing rhythm/{page_number}')
+    plans = []
+    for line in lines:
+        x = round(margin + line.indent)
+        if line.continues and last_equal is not None and line.equal is not None:
+            x = round(last_equal-line.equal+rng.uniform(-5, 5))
+        x = min(x, right-line.ink.width)
+        clearance = 0
+        if last is not None:
+            pace = 65 if line.continues else 69
+            if last.kind == 'heading' or line.starts_paragraph:
+                pace += 13
+            clearance = max(52, last.top+last.ink.height-line.top+7)
+            preferred += max(pace*settings.line_scale+rng.uniform(-7, 8), clearance+3)
+        tilt = rng.uniform(-4, 5)
+        plans.append((line, x, preferred, clearance, tilt))
+        last = line
+        last_equal = x+line.equal if line.kind == 'display' and line.equal is not None else None
+    return plans
+
+def render_pages(source, output, font, records_path, example, *, settings=FlowSettings(),
+                 glyph_drift=True, first_page_only=False, geometry=None, spacing=None):
+    """Render pages to the requested PNG and numbered sibling PNGs."""
+    records = json.loads(records_path.read_text(encoding='utf-8')) if records_path else {}
+    if spacing is None and example is not None:
+        from build_notebook_font import reference_spacing
+
+        spacing = reference_spacing(example)
+    parser = notebook_math.prepare_math(font)
+    with TTFont(font, lazy=True) as face:
+        supported = set(face.getBestCmap())
+    source_text = source.read_text(encoding='utf-8-sig')
+    sections = source_sections(source_text)
+    if geometry is None:
+        from render_notebook_homework import notebook_geometry
+
+        geometry = notebook_geometry()
+    paper, rules = geometry
+    margin = round(paper.width*.112)
+    right = round(paper.width*.91)
+    guides = np.array([rule[margin] for rule in rules])
+    output.parent.mkdir(parents=True, exist_ok=True)
+    chooser = GlyphAlternates(records)
+    ink_chooser = GlyphAlternates(records)
+    enabled = glyph_drift and settings.drift_probability > 0 and settings.drift_pixels > 0
+    shifts = glyph_vertical_offsets('pen drift/'+source_text, settings.drift_probability,
+                                    settings.drift_pixels) if enabled else None
+    pages = []
+    capacity = int((guides[-1]-guides[2]+120)/52)+3
+
+    def compose(draft, alternates, vertical_offset=None):
+        return compose_line(draft.text, draft.number, font, spacing, parser, alternates, supported,
+                            paragraph=draft.paragraph, vertical_offset=vertical_offset, settings=settings)
+
+    for section in sections:
+        written = (item for draft in section for item in wrap_draft(draft, right-margin, chooser, compose))
+        wrapped = list(islice(written, capacity+1) if first_page_only else written)
+        cursor = 0
+        while cursor < len(wrapped):
+            number = len(pages)+1
+            sheet = PreviewSheet(paper, rules, records, font, 4, spacing)
+            window = wrapped[cursor:cursor+capacity]
+            plans = writing_plans([line for _, line in window], margin, right, guides, settings,
+                                  page_number=number)
+            baselines = choose_baselines(sheet, guides, plans)
+            count = len(baselines)
+            if cursor+count < len(wrapped):
+                while count > 1 and (window[count-1][1].kind == 'heading'
+                                     or wrapped[cursor+count][1].continues):
+                    count -= 1
+                if count < len(baselines):
+                    baselines = choose_baselines(sheet, guides, plans[:count])
+            positions = []
+            for (draft, planned), (_, x, _, _, tilt), baseline in zip(window[:count], plans[:count], baselines, strict=True):
+                line = compose(draft, ink_chooser, vertical_offset=shifts) if shifts else planned
+                if line.ink.width != planned.ink.width:
+                    raise ValueError(f'原稿第 {draft.number} 行的笔迹改变了横向宽度。')
+                top = position_on_paper(sheet, guides, line.ink.width, x, baseline, line.top, tilt)
+                sheet.put(line.ink, x, top)
+                positions.append((draft.number, line.kind, round(baseline, 1), x, line.ink.height))
+            ink = sheet.mask.filter(ImageFilter.GaussianBlur(.23))
+            rendered = Image.composite(Image.new('RGB', paper.size, PEN), paper, ink)
+            path = output if number == 1 else output.with_name(f'{output.stem}_{number:02d}{output.suffix}')
+            rendered.save(path)
+            pages.append(RenderedPage(path, positions))
+            if first_page_only:
+                return pages
+            cursor += count
+    return pages
+
+
+def render(source, output, font, records_path, example, *, glyph_drift=True):
+    pages = render_pages(source, output, font, records_path, example, glyph_drift=glyph_drift)
+    return [position for page in pages for position in page.positions]
+
+
+def default_font():
+    everyday = EVERYDAY_OUTPUT/(EVERYDAY_STEM+'.ttf')
+    if everyday.is_file() and everyday.with_name('备选笔形.json').is_file():
+        return everyday
+    return OUTPUT/(STEM+'.ttf')
+
+
+def main():
+    arguments = argparse.ArgumentParser(description=__doc__)
+    arguments.add_argument('source', type=Path)
+    arguments.add_argument('output', type=Path)
+    arguments.add_argument('--font', type=Path)
+    arguments.add_argument('--records', type=Path)
+    arguments.add_argument('--example', type=Path, default=Path.home()/'Desktop/example')
+    arguments.add_argument('--preview', action='store_true', help='只生成第一页')
+    for field in fields(FlowSettings):
+        arguments.add_argument('--'+field.name.replace('_', '-'), type=float, default=field.default)
+    args = arguments.parse_args()
+    font = (args.font or default_font()).resolve()
+    nearby_records = font.with_name('备选笔形.json')
+    records = args.records or (nearby_records if nearby_records.is_file() else OUTPUT/'备选笔形.json')
+    settings = FlowSettings.from_values(vars(args))
+    pages = render_pages(args.source, args.output, font, records, args.example, settings=settings,
+                         first_page_only=args.preview)
+    for number, page in enumerate(pages, 1):
+        print(f'第 {number}/{len(pages)} 页，{len(page.positions)} 个书写段。{page.file}')
+
+
+if __name__ == '__main__':
+    main()
