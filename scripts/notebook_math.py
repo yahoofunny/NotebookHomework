@@ -55,7 +55,8 @@ def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=F
     if MATRIX.search(expr):
         def typeset(fragment, font_size):
             return math_tile(fragment, parser, font_size, font_path=font_path, choose=choose,
-                             with_placement=True, vertical_offset=vertical_offset)
+                             with_placement=True, vertical_offset=vertical_offset,
+                             horizontal_offset=horizontal_offset)
 
         return matrix_formula(expr, size, typeset, with_placement)
     if r'\begin' in expr or r'\end' in expr:
