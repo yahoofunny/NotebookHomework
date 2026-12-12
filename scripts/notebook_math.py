@@ -14,8 +14,10 @@ PMOD = re.compile(r'\\pmod(?![A-Za-z])[ \t]*(?:\{([^{}]+)\}|(\\[A-Za-z]+|[A-Za-z
 
 
 def prepare_math(font_path):
-    font_manager.fontManager.addfont(str(font_path))
-    name = font_manager.FontProperties(fname=str(font_path)).get_name()
+    path = str(Path(font_path).resolve())
+    if not any(str(Path(entry.fname).resolve()) == path for entry in font_manager.fontManager.ttflist):
+        font_manager.fontManager.addfont(path)
+    name = font_manager.FontProperties(fname=path).get_name()
     parameters = {f'mathtext.{key}':name for key in ('rm','it','bf','bfit','cal','sf','tt')}
     rcParams.update({'mathtext.fontset':'custom', 'mathtext.fallback':'stix', **parameters})
     return MathTextParser('path')
@@ -27,7 +29,8 @@ def max_paste(target, mark, position):
     target.paste(Image.fromarray(np.maximum(np.asarray(target.crop(bounds)), np.asarray(mark))), (x, y))
 
 
-def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=False, vertical_offset=None):
+def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=False,
+              vertical_offset=None, horizontal_offset=None):
     expr = PMOD.sub(lambda match: r'\;(\mathrm{mod}\ '+(match[1] or match[2])+')', expr)
     prop = font_manager.FontProperties(fname=str(font_path), size=size)
     parsed = parser.parse('$'+expr+'$', dpi=72, prop=prop)
@@ -38,8 +41,9 @@ def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=F
     for font, pixels, code, _, x, y in parsed.glyphs:
         path = Path(font.fname)
         glyph_size = max(5, round(pixels))
-        face = face_at(path, glyph_size)
         char = chr(code)
+        selected_font = choose.font_for(char) if choose and path == font_path and choose.fonts else path
+        face = face_at(selected_font, glyph_size)
         l, t, r, b = face.getbbox(char, anchor='ls')
         if r <= l or b <= t:
             continue
@@ -58,6 +62,8 @@ def math_tile(expr, parser, size=53, *, font_path, choose=None, with_placement=F
                     mask.paste(alternative, (original[0]+(w-alternative.width)//2,
                                              original[3]-alternative.height))
         left = round(x)+l+pad-2
+        if horizontal_offset is not None:
+            left += horizontal_offset(char, glyph_size)
         top = baseline-round(y)+t-2
         if vertical_offset is not None:
             top += vertical_offset(char, glyph_size)

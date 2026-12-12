@@ -16,7 +16,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import Image, ImageDraw, ImageTk
 from markdown_source import FORMATS, to_notebook_source
-from notebook_panels import PaneSplit, SASH_WIDTH
+from notebook_panels import PaneSplit, ScrollablePanel, SASH_WIDTH
 from notebook_preview import LargePreview, ZOOMS, page_photo
 from result_store import INVALID_CHARACTERS, folder_name, png_export_stem, publish_image, publish_named_pages
 
@@ -32,8 +32,11 @@ CONTROLS = (
     ('font_scale', '字号', 80, 120, 100, 100, '%', 1),
     ('letter_spacing', '额外字距', -6, 10, 0, 100, '%', 1),
     ('line_scale', '行距', 82, 125, 100, 100, '%', 1),
+    ('spacing_variation', '字距变化', 0, 100, 65, 100, '%', 1),
+    ('font_variation', '字库混用', 0, 100, 100, 100, '%', 1),
     ('drift_probability', '起伏概率', 0, 100, 20, 100, '%', 1),
     ('drift_pixels', '起伏幅度', 0, 6, 3, 1, ' 像素', .5),
+    ('horizontal_pixels', '左右幅度', 0, 4, 1.5, 1, ' 像素', .5),
     ('ink_width', '墨水粗细', -1, 3, 0, 1, '像素', .25),
     ('photo_blur', '照片模糊', 0, 4, 0, 1, '像素', .1),
 )
@@ -285,7 +288,10 @@ class NotebookWindow:
 
         self.inspector = ttk.Frame(workspace, padding=(14, 10))
         workspace.add(self.inspector, weight=0)
-        self.build_inspector(self.inspector)
+        self.inspector_scroll = ScrollablePanel(self.inspector, background=PANEL)
+        self.inspector_scroll.pack(fill='both', expand=True)
+        self.build_inspector(self.inspector_scroll.content)
+        self.inspector_scroll.bind_mousewheel()
 
         dock = ttk.Frame(self.root, padding=(13, 9))
         ttk.Separator(self.root).pack(fill='x')
@@ -869,6 +875,10 @@ def main():
     parser.add_argument('--ink-width', type=float, default=0, help='笔画粗细增减，单位为像素')
     parser.add_argument('--photo-blur', type=float, default=0, help='整张照片模糊程度，单位为像素')
     parser.add_argument('--seed', type=int, help='用相同的随机种子复现字距和单字起伏')
+    parser.add_argument('--spacing-variation', type=float, default=.65,
+                        help='词内和词间字距变化，0 到 1，0 保留原排版')
+    parser.add_argument('--font-variation', type=float, default=1., help='微差字库混用概率，0 到 1')
+    parser.add_argument('--horizontal-pixels', type=float, default=1.5, help='单字左右浮动幅度，0 到 4 像素')
     parser.add_argument('--portable', action='store_true', help='使用打包的字体和默认横格')
     args = parser.parse_args()
     if args.render:
@@ -878,7 +888,9 @@ def main():
         try:
             text = read_source(args.render)
             export_name = args.name or suggested_export_name(text, args.render.name)
-            effects = {'ink_width': args.ink_width, 'photo_blur': args.photo_blur}
+            effects = {'ink_width': args.ink_width, 'photo_blur': args.photo_blur,
+                       'spacing_variation': args.spacing_variation, 'font_variation': args.font_variation,
+                       'horizontal_pixels': args.horizontal_pixels}
             render_document(text, args.output, default_materials(portable=args.portable), effects,
                             preview=False, export_name=export_name, seed=randbits(64) if args.seed is None else args.seed)
         except Exception as exc:

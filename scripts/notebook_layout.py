@@ -42,7 +42,7 @@ def font_data(font):
     return Path(font).read_bytes()
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=16)
 def face_at(font, size):
     return ImageFont.truetype(BytesIO(font_data(font)), size)
 
@@ -55,6 +55,13 @@ def text_tile(text, size, font):
     ImageDraw.Draw(tile).text((padding-left, padding-top), text, font=face,
                               anchor='ls', fill=255)
     return tile, left-padding, top-padding
+
+
+@lru_cache(maxsize=512)
+def glyph_tile(char, size, font):
+    """Return a shared read-only glyph mask and its advance; transform copies only."""
+    tile, left, top = text_tile(char, size, font)
+    return tile, left, top, face_at(font, size).getlength(char)
 
 
 def bounded_normal(rng, sigma, limit):
@@ -82,7 +89,7 @@ def symbol_tile(char, size, font):
 
 def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                       steady=False, reference_motion=False, vertical_offset=None, tracking=0.,
-                      missing_symbols=()):
+                      missing_symbols=(), spacing_variation=0., glyph_fonts=None, horizontal_offset=None):
     layers = []
     face = face_at(font, size)
     advance = 0.0
@@ -91,6 +98,8 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
     word_starts = han_word_starts(original) if reference_motion else ()
     low, typical, high = spacing['typical_ratios'] if spacing else (.03, .145, .27)
     pair_ratios = spacing['pair_ratios'] if spacing else {}
+    cadence = 0.
+    phrase_gap = 0.
     for index, (source, glyph) in enumerate(zip(original, varied, strict=True)):
         if source.isspace():
             gap = face.getlength(glyph)
@@ -108,11 +117,11 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
         glyph_size = size
         if chinese and not reference_motion:
             glyph_size = round(size*rng.uniform(.962, 1.038))
+        selected_font = glyph_fonts[index] if glyph_fonts is not None else font
         if source in missing_symbols:
-            mark, bearing, top, glyph_advance = symbol_tile(source, glyph_size, font)
+            mark, bearing, top, glyph_advance = symbol_tile(source, glyph_size, selected_font)
         else:
-            mark, bearing, top = text_tile(glyph, glyph_size, font)
-            glyph_advance = face.getlength(glyph)
+            mark, bearing, top, glyph_advance = glyph_tile(glyph, glyph_size, selected_font)
         left = round(advance)+bearing
         if chinese and not reference_motion:
             tilt = 1.1 if steady else 2.3
@@ -151,6 +160,13 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                         word_space *= .5
                     base_ratio = typical if ratio is None else ratio
                     gap = base_ratio*(previous_height+current_height)/2+size*(word_space+wiggle)
+                    if spacing_variation:
+                        # A short word keeps one rhythm; a new word may pause or tighten.
+                        # Change gaps only, preserving the reviewed glyph outlines.
+                        if new_word:
+                            phrase_gap = rng.triangular(-.025, .10, .02)
+                        cadence = .72*cadence+.28*rng.uniform(-.045, .045)
+                        gap += size*spacing_variation*(cadence+(phrase_gap if new_word else -.012))
                 else:
                     base_ratio = rng.triangular(low, high, typical) if ratio is None else ratio
                     gap = base_ratio*(previous_height+current_height)/2
@@ -162,6 +178,11 @@ def natural_text_tile(original, varied, size, font, rng, spacing=None, *,
                 adjusted = round(previous_right+2.1*SCALE-bounds[0])
                 advance += adjusted-left
                 left = adjusted
+        if horizontal_offset is not None:
+            left += horizontal_offset(source, glyph_size)
+            if bounds and previous_ink_edge is not None:
+                minimum_gap = max(1, round(glyph_size/59))
+                left = max(left, previous_ink_edge+minimum_gap-bounds[0])
         layers.append((mark, left, top))
         advance += glyph_advance+tracking
         if chinese:

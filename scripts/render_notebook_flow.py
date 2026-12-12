@@ -16,6 +16,7 @@ from fontTools.ttLib import TTFont
 
 from notebook_layout import CHECK_MARKS, CLAUSE_MARKS, SCRIPT_DIGITS, PreviewSheet, is_han, natural_text_tile
 from notebook_words import han_word_starts
+from notebook_font_bank import font_bank, prepare_fonts
 import notebook_math
 
 
@@ -48,6 +49,9 @@ class FlowSettings:
     drift_pixels: float = 3.
     ink_width: float = 0.
     photo_blur: float = 0.
+    spacing_variation: float = .65
+    font_variation: float = 1.
+    horizontal_pixels: float = 1.5
 
     @classmethod
     def from_values(cls, values):
@@ -55,7 +59,8 @@ class FlowSettings:
             raise ValueError('排版参数应为对象。')
         ranges = {'font_scale': (.8, 1.2), 'letter_spacing': (-.06, .1),
                   'line_scale': (.82, 1.25), 'drift_probability': (0., 1.), 'drift_pixels': (0., 6.),
-                  'ink_width': (-1., 3.), 'photo_blur': (0., 4.)}
+                  'ink_width': (-1., 3.), 'photo_blur': (0., 4.), 'spacing_variation': (0., 1.),
+                  'font_variation': (0., 1.), 'horizontal_pixels': (0., 4.)}
         defaults = cls()
         parsed = {}
         for field in fields(defaults):
@@ -93,9 +98,29 @@ class RenderedPage:
 
 
 class GlyphAlternates:
-    def __init__(self, records):
+    def __init__(self, records, seed=None, fonts=(), font_variation=1.):
         self.records = records
+        self.seed = seed
         self.counts = Counter()
+        self.last = {}
+        self.fonts = tuple(fonts)
+        self.font_variation = font_variation
+        self.font_counts = Counter()
+        self.last_fonts = {}
+
+    def font_for(self, char):
+        if len(self.fonts) <= 1 or not char.isalnum():
+            return self.fonts[0] if self.fonts else None
+        self.font_counts[char] += 1
+        rng = random.Random(f'{self.seed}/font bank/{char}/{self.font_counts[char]}')
+        previous = self.last_fonts.get(char)
+        if rng.random() < self.font_variation:
+            choices = [index for index in range(len(self.fonts)) if index != previous]
+            selected = rng.choice(choices)
+        else:
+            selected = 0
+        self.last_fonts[char] = selected
+        return self.fonts[selected]
 
     def __call__(self, char):
         options = self.records.get(char, {}).get('alternates', [])
@@ -103,13 +128,22 @@ class GlyphAlternates:
         self.counts[char] += 1
         if options and is_han(char):
             shapes = [char, *options]
-            random.Random(f'pen shape/{char}/{round_number}').shuffle(shapes)
+            if self.seed is not None:
+                choices = [shape for shape in shapes if shape != self.last.get(char)]
+                rng = random.Random(f'{self.seed}/pen shape/{char}/{self.counts[char]}')
+                self.last[char] = rng.choice(choices or shapes)
+                return self.last[char]
+            key = f'pen shape/{char}/{round_number}'
+            random.Random(key).shuffle(shapes)
             return shapes[index]
         return options[index-1] if index else char
 
     def clone(self):
-        duplicate = GlyphAlternates(self.records)
+        duplicate = GlyphAlternates(self.records, self.seed, self.fonts, self.font_variation)
         duplicate.counts = self.counts.copy()
+        duplicate.last = self.last.copy()
+        duplicate.font_counts = self.font_counts.copy()
+        duplicate.last_fonts = self.last_fonts.copy()
         return duplicate
 
 
@@ -127,8 +161,19 @@ def glyph_vertical_offsets(seed, probability=.2, pixels=3.):
     return shift
 
 
+def glyph_horizontal_offsets(seed, probability=.2, pixels=1.5):
+    rng = random.Random(seed)
+
+    def shift(char, size):
+        if not char.isalnum() or rng.random() >= probability or pixels <= 0:
+            return 0
+        return round(rng.choice((-1, 1))*rng.uniform(.4, 1.)*pixels*size/59)
+
+    return shift
+
+
 def compose_line(source, number, font, spacing, parser, choose, supported, *, paragraph,
-                 vertical_offset=None, settings=FlowSettings(), seed=None):
+                 vertical_offset=None, horizontal_offset=None, settings=FlowSettings(), seed=None):
     heading = source.startswith('# ')
     if heading:
         source = source[2:]
@@ -148,7 +193,7 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
             math_size = size if display else round(size*1.02)
             tile, top, math_equal = notebook_math.math_tile(
                 fragment, parser, size=math_size, font_path=font, choose=choose, with_placement=True,
-                vertical_offset=vertical_offset)
+                vertical_offset=vertical_offset, horizontal_offset=horizontal_offset)
             if display and math_equal is not None:
                 equal = advance + math_equal
             left = 0
@@ -165,9 +210,12 @@ def compose_line(source, number, font, spacing, parser, choose, supported, *, pa
             if unwritable:
                 raise ValueError(f'第 {number} 行的字库缺字 {"".join(sorted(unwritable))}')
             alternate = ''.join(map(choose, present))
+            glyph_fonts = [choose.font_for(char) for char in present] if len(choose.fonts) > 1 else None
             tile, left, top = natural_text_tile(present, alternate, size, font, rng, spacing,
                                               reference_motion=True, vertical_offset=vertical_offset,
-                                              tracking=size*settings.letter_spacing, missing_symbols=missing)
+                                              tracking=size*settings.letter_spacing, missing_symbols=missing,
+                                              spacing_variation=settings.spacing_variation,
+                                              glyph_fonts=glyph_fonts, horizontal_offset=horizontal_offset)
             if fragment[0].isspace() and present[0] not in CLOSING:
                 advance += round(size*.060)
         x = advance + left
@@ -348,6 +396,9 @@ def wrap_draft(draft, width, chooser, compose):
             raise ValueError(f'原稿第 {draft.number} 行{message}')
         row, ink, trial = best
         chooser.counts = trial.counts
+        chooser.last = trial.last
+        chooser.font_counts = trial.font_counts
+        chooser.last_fonts = trial.last_fonts
         yield row, ink
         first = stop
 
@@ -480,6 +531,12 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
                  glyph_drift=True, first_page_only=False, geometry=None, spacing=None, seed=0):
     """Render pages to the requested PNG and numbered sibling PNGs."""
     records = json.loads(records_path.read_text(encoding='utf-8')) if records_path else {}
+    source_text = source.read_text(encoding='utf-8-sig')
+    banks = font_bank(font) if settings.font_variation else (font,)
+    subsets = prepare_fonts(banks, source_text, records) if len(banks) > 1 else []
+    if subsets:
+        banks = tuple(item.path for item in subsets)
+        font = banks[0]
     if spacing is None and example is not None:
         from build_notebook_font import reference_spacing
 
@@ -487,7 +544,6 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
     parser = notebook_math.prepare_math(font)
     with TTFont(font, lazy=True) as face:
         supported = set(face.getBestCmap())
-    source_text = source.read_text(encoding='utf-8-sig')
     sections = source_sections(source_text)
     if geometry is None:
         from render_notebook_homework import notebook_geometry
@@ -498,7 +554,8 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
     right = round(paper.width*.887)
     guides = np.array([rule[margin] for rule in rules])
     output.parent.mkdir(parents=True, exist_ok=True)
-    chooser = GlyphAlternates(records)
+    chooser = GlyphAlternates(records, seed=seed if settings.spacing_variation or subsets else None,
+                              fonts=banks, font_variation=settings.font_variation)
     enabled = glyph_drift and settings.drift_probability > 0 and settings.drift_pixels > 0
     pages = []
     capacity = int((guides[-1]-guides[2]+120)/52)+3
@@ -507,25 +564,27 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
         row_seed = f'{seed}/{draft.number}/{draft.start}'
         offsets = (glyph_vertical_offsets(f'height/{row_seed}', settings.drift_probability, settings.drift_pixels)
                    if enabled else None)
+        horizontal = (glyph_horizontal_offsets(f'width/{row_seed}', settings.drift_probability,
+                                               settings.horizontal_pixels)
+                      if glyph_drift and settings.horizontal_pixels > 0 else None)
         return compose_line(draft.text, draft.number, font, spacing, parser, alternates, supported,
                             paragraph=draft.paragraph, vertical_offset=offsets, settings=settings,
-                            seed=f'spacing/{row_seed}')
+                            horizontal_offset=horizontal, seed=f'spacing/{row_seed}')
 
     for section in sections:
         written = (item for draft in section for item in wrap_draft(draft, right-margin, chooser, compose))
-        wrapped = list(islice(written, capacity+1) if first_page_only else written)
-        cursor = 0
-        while cursor < len(wrapped):
+        wrapped = list(islice(written, capacity+1))
+        while wrapped:
             number = len(pages)+1
             sheet = PreviewSheet(paper, rules, records, font, 4, spacing)
-            window = wrapped[cursor:cursor+capacity]
+            window = wrapped[:capacity]
             plans = writing_plans([line for _, line in window], margin, right, guides, settings,
                                   page_number=number)
             baselines = choose_baselines(sheet, guides, plans)
             count = len(baselines)
-            if cursor+count < len(wrapped):
+            if count < len(wrapped):
                 while count > 1 and (window[count-1][1].kind == 'heading'
-                                     or wrapped[cursor+count][1].continues):
+                                     or wrapped[count][1].continues):
                     count -= 1
                 if count < len(baselines):
                     baselines = choose_baselines(sheet, guides, plans[:count])
@@ -540,7 +599,8 @@ def render_pages(source, output, font, records_path, example, *, settings=FlowSe
             pages.append(RenderedPage(path, positions))
             if first_page_only:
                 return pages
-            cursor += count
+            del wrapped[:count]
+            wrapped.extend(islice(written, capacity+1-len(wrapped)))
     return pages
 
 
