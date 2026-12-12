@@ -293,6 +293,9 @@ def wrap_draft(draft, width, chooser, compose):
             ink = compose(row, trial)
         except notebook_math.MatrixError as exc:
             raise ValueError(f'原稿第 {draft.number} 行{exc}') from exc
+        if ink.kind == 'display':
+            # A formula that leaves no room for its indent starts at the margin.
+            ink.indent = min(ink.indent, max(0., width-ink.ink.width))
         if ink.ink.width+max(0, round(ink.indent)) <= width:
             return row, ink, trial
         return None
@@ -440,7 +443,8 @@ def writing_plans(lines, margin, right, guides, settings, *, page_number):
     for line in lines:
         x = round(margin + line.indent)
         if line.continues and last_equal is not None and line.equal is not None:
-            x = round(last_equal-line.equal+rng.uniform(-5, 5))
+            # A term wider than the space before the earlier = starts from the indent instead.
+            x = max(x, round(last_equal-line.equal+rng.uniform(-5, 5)))
         x = min(x, right-line.ink.width)
         clearance = 0
         if last is not None:

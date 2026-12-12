@@ -92,6 +92,35 @@ class MatrixLayoutTests(unittest.TestCase):
         self.assertEqual(spaced.width-plain.width, 180)
 
 
+class MarginTests(unittest.TestCase):
+    def plans(self, *equals):
+        lines = [flow.WritingLine(Image.new('L', (400, 20)), -10, 'display', 80, equal, index > 0, index == 0)
+                 for index, equal in enumerate(equals)]
+        guides = np.arange(100, 2000, 50.)
+        return [plan[1] for plan in flow.writing_plans(lines, 170, 1360, guides, flow.FlowSettings(), page_number=1)]
+
+    def test_continuing_formula_stays_inside_the_left_margin(self):
+        self.assertEqual(self.plans(150, 250), [250, 250])
+
+    def test_continuing_formula_meets_the_equal_sign_above(self):
+        self.assertAlmostEqual(self.plans(150, 20)[1], 380, delta=5)
+
+    def test_long_display_formula_starts_at_the_margin(self):
+        def compose(draft, chooser):
+            return flow.WritingLine(Image.new('L', (1150, 20), 255), -10, 'display', 100., None, False, True)
+
+        rows = list(flow.wrap_draft(flow.Draft('$A=B$', 1, True), 1190, flow.GlyphAlternates({}), compose))
+        self.assertEqual([(line.indent, line.ink.width) for _, line in rows], [(40., 1150)])
+
+    def test_wider_lines_still_need_splitting(self):
+        def compose(draft, chooser):
+            return flow.WritingLine(Image.new('L', (1200, 20), 255), -10, 'display', 0., None, False, True)
+
+        for text in ('$A=B$', '甲乙丙丁'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                list(flow.wrap_draft(flow.Draft(text, 1, True), 1190, flow.GlyphAlternates({}), compose))
+
+
 @unittest.skipUnless((ROOT/'desktop_assets'/'Xiaolai-Regular.ttf').is_file(),
                      'Place the build font in desktop_assets to run raster checks.')
 class MatrixRasterTests(unittest.TestCase):
