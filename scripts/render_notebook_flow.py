@@ -231,7 +231,7 @@ def source_sections(text):
 
 
 def equation_parts(expression):
-    """Treat grouped terms and fraction arguments as indivisible at line breaks."""
+    """Treat grouped terms, fraction arguments and matrices as indivisible at line breaks."""
     depth = 0
     edges = [0]
     index = 0
@@ -244,6 +244,11 @@ def equation_parts(expression):
                 if term and not term.endswith(('^', '_', r'\not')) and not EQUATION_BREAK.fullmatch(term):
                     edges.append(index)
             index = operator.end()
+            continue
+        if char == '\\' and (matrix := notebook_math.MATRIX.match(expression, index)):
+            # Commas and operators inside a matrix never start a new line.
+            closing = notebook_math.matrix_end(expression, matrix.end())
+            index = len(expression) if closing is None else closing.end()
             continue
         if char == '\\' and (command := MATH_COMMAND.match(expression, index)):
             index = command.end()
@@ -284,7 +289,10 @@ def wrap_draft(draft, width, chooser, compose):
         text = f'${raw}$' if display else prefix+raw
         row = Draft(text, draft.number, draft.paragraph and first == 0, first)
         trial = chooser.clone()
-        ink = compose(row, trial)
+        try:
+            ink = compose(row, trial)
+        except notebook_math.MatrixError as exc:
+            raise ValueError(f'原稿第 {draft.number} 行{exc}') from exc
         if ink.ink.width+max(0, round(ink.indent)) <= width:
             return row, ink, trial
         return None
