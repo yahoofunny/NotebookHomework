@@ -2,6 +2,33 @@
 
 本地 Windows 排版工具。将 TXT、Markdown 或 MDX 原稿渲染到作业本背景，自动换行、分页并导出 PNG。
 
+## 教程
+
+从 [Releases](https://github.com/yahoofunny/NotebookHomework/releases) 下载 `NotebookHomework.exe` 双击打开，把下面的内容存成 `.txt` 后用「打开原稿」载入，或直接粘贴进编辑区。
+
+原稿按「标题、段落、公式」组织：`#` 开头是标题，空行分段，`$...$` 是行内公式，`$$...$$` 单独占一行。以线性代数为例：
+
+    # 习题 4.4 第 1 题
+
+    设 $Q$ 为正交矩阵，则 $Q^{T}Q = I$。
+
+    $$A = \begin{pmatrix} 1 & -\frac{1}{2} & \frac{1}{3} \\ -\frac{1}{2} & 1 & \frac{1}{2} \\ \frac{1}{3} & \frac{1}{2} & -1 \end{pmatrix}$$
+
+矩阵用 `&` 分列、`\\` 分行，括号和竖线由程序手绘，可选六种环境：
+
+| 环境 | 括号 |
+| --- | --- |
+| `pmatrix` | 圆括号 `( )` |
+| `bmatrix` | 方括号 `[ ]` |
+| `Bmatrix` | 花括号 `{ }` |
+| `vmatrix` | 单竖线，行列式常用 |
+| `Vmatrix` | 双竖线 |
+| `matrix` | 无括号 |
+
+求行列式时可以直接用 `vmatrix`，行距用 `\\[4pt]` 调节，矩阵里还能嵌套矩阵；换行时矩阵整体不会被拆开。矩阵要直接写在公式里，不能放进 `\frac`、`\sqrt`、上下标或 `\left…\right` 中，写错时程序会给出带行号的中文提示。
+
+排版前按 `Ctrl+Enter` 预览第一页，满意后按 `Ctrl+Shift+S` 导出 PNG；点「换个笔迹」可以重抽一套随机排法。`\newpage` 明确另起一页。
+
 ## 使用
 
 在 GitHub Releases 下载 `NotebookHomework.exe`，双击打开。点击「打开原稿」可导入 `.txt`、`.md`、`.markdown` 或 `.mdx`，也可以直接粘贴正文或载入示例。正文用 `$...$` 插入公式，`$$...$$` 可单独排一行。用 `\newpage` 可以明确另起一页。
