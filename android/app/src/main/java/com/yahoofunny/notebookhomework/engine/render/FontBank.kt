@@ -39,7 +39,8 @@ class FontBank(private val context: Context) {
                     if (!manifest.isFile()) return@runCatching emptyList()
                     val fonts = org.json.JSONObject(manifest.readText()).optJSONArray("fonts") ?: return@runCatching emptyList()
                     (0 until fonts.length()).mapNotNull { i ->
-                        File(pack, fonts.optString(i)).takeIf { it.isFile }
+                        // 兼容桌面版的 Windows 路径分隔符
+                        File(pack, fonts.optString(i).replace('\\', '/')).takeIf { it.isFile }
                     }
                 }.getOrDefault(emptyList())
                 val rest = pack.listFiles()

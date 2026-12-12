@@ -119,7 +119,16 @@ fun HomeScreen() {
                     Button(onClick = { pickZip.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }) { Text("导入字库包") }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("字库：$selectedPack", fontSize = 13.sp)
+                Text(
+                    text = "字库：$selectedPack（点此切换）",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable {
+                        val index = packs.indexOfFirst { it.name == selectedPack }
+                        selectedPack = packs[(index + 1).mod(packs.size)].name
+                        render()
+                    },
+                )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = source,
