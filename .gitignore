@@ -14,3 +14,9 @@ references/
 备选笔形.json
 参考字距.json
 *.otf
+
+# Android build outputs (the bundled open handwriting font is committed with its OFL license)
+android/.gradle/
+android/local.properties
+android/app/build/
+android/.idea/

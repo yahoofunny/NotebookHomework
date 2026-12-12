@@ -99,3 +99,12 @@ python -m unittest discover -s tests -v
 ```
 
 验证随机选形、微差字库覆盖与字宽、起伏概率、长文分页、重名导出，以及首页预览与导出一致性。使用默认素材的渲染测试需要构建时使用的字体文件。
+
+## Android 版
+
+`android/` 目录是 Android 版（Kotlin + Jetpack Compose），作业本底纸、六种矩阵环境、字库混用、逐字抖动与桌面版一致，内置开源手写字体「霞鹜文楷」（OFL 1.1，许可随附于 `android/app/src/main/assets/fonts/OFL.txt`）。
+
+- 构建：用 Android Studio 打开 `android/` 目录，或命令行 `gradlew assembleDebug`（需要 JDK 17 与 Android SDK）
+- APK 输出：`android/app/build/outputs/apk/debug/app-debug.apk`
+- 单测：`gradlew testDebugUnitTest`（原稿与公式解析器，纯 JVM）
+- 字库包（欧陆词典式）：zip 里放 `.ttf`/`.otf` 字体和可选的 `variants.json` 微差字体清单，在 App 里点「导入字库包」选择 zip 即可安装使用
